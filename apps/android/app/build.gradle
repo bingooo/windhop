@@ -36,12 +36,12 @@ android {
             if (localPropertiesFile.exists()) {
                 properties.load(localPropertiesFile.newDataInputStream())
             }
-            def storePath = properties.getProperty('signing.storeFile', '')
+            def storePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: properties.getProperty('signing.storeFile', '')
             if (storePath != '') {
                 storeFile file(storePath)
-                storePassword properties.getProperty('signing.storePassword', '')
-                keyAlias properties.getProperty('signing.keyAlias', '')
-                keyPassword properties.getProperty('signing.keyPassword', properties.getProperty('signing.storePassword', ''))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: properties.getProperty('signing.storePassword', '')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: properties.getProperty('signing.keyAlias', '')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: properties.getProperty('signing.keyPassword', properties.getProperty('signing.storePassword', ''))
             }
         }
     }
@@ -57,6 +57,8 @@ android {
             def releaseStore = signingConfigs.release.storeFile
             if (releaseStore != null && releaseStore.exists()) {
                 signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
             }
         }
     }
@@ -72,13 +74,14 @@ android {
 
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            def versionCode = variant.versionCode
-            def versionName = variant.versionName
-            def formattedDate = new Date().format('yyyyMMdd')
             def abi = output.getFilter(com.android.build.OutputFile.ABI)
-            if (abi == null) abi = "all"
+            if (abi == null) abi = "universal"
 
-            output.outputFileName = "Windhop_v${versionName}_${versionCode}_${abi}_${variant.name}_${formattedDate}.apk"
+            if (variant.buildType.name == "release") {
+                output.outputFileName = "windhop-android-${abi}.apk"
+            } else {
+                output.outputFileName = "windhop-android-${abi}-${variant.buildType.name}.apk"
+            }
         }
     }
 

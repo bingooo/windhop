@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Workspace Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux tray dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  build-linux:
+    name: Linux (amd64 + arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@v2
+      - uses: taiki-e/install-action@cargo-zigbuild
+      - name: Build static Linux server & headless client archives
+        run: bash scripts/build-linux.sh all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: target/dist/windhop-*-linux-*.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (arm64 + amd64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build macOS .dmg installers
+        run: bash scripts/build-macos.sh all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: target/dist/windhop-macos-*.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows (amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows zip package
+        shell: bash
+        run: bash scripts/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: target/dist/windhop-windows-amd64.zip
+          if-no-files-found: error
+
+  build-android:
+    name: Android (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK 25.0.8775105
+        run: |
+          sdkmanager "ndk;25.0.8775105"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/25.0.8775105" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-ndk
+      - name: Build Android FFI and Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          fi
+          bash scripts/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: target/dist/windhop-android-arm64-v8a.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    needs: [test, build-linux, build-macos, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: target/dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: bash scripts/checksums.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windhop-dist
+          path: target/dist/*
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/dist/*
+          generate_release_notes: true

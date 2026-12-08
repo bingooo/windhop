@@ -169,7 +169,14 @@ class SettingsFragment : Fragment() {
 
                     if (st.connected && st.telemetry.ruleDomains > 0) {
                         val domStr = formatCount(st.telemetry.ruleDomains)
-                        tvRulesSummary.text = "已加载 $domStr 域名 · ${st.telemetry.cnCidrs} 国内 IP"
+                        val verPart = st.telemetry.rulesVersion?.let { " · v$it" } ?: ""
+                        val timePart = if (st.telemetry.rulesUpdatedAtMs > 0L) {
+                            val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                            " · 更新于 ${fmt.format(java.util.Date(st.telemetry.rulesUpdatedAtMs))}"
+                        } else {
+                            ""
+                        }
+                        tvRulesSummary.text = "已加载 $domStr 域名 · ${st.telemetry.cnCidrs} 国内 IP$verPart$timePart"
                     } else {
                         tvRulesSummary.text = "点击立即同步国内外域名与 IP 库"
                     }

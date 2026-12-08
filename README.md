@@ -81,8 +81,8 @@ systemctl restart windhop-server
 ### 2. 桌面端使用（macOS / Windows / Linux）
 
 1. **启动应用**：
-   - **macOS**：打开 `Windhop.app`，顶部菜单栏会出现 Windhop 图标。
-   - **Windows**：直接运行 `windhop.exe`（开启 TUN 透明代理时请以管理员身份运行），右下角托盘会出现 Windhop 图标。
+   - **macOS**：下载 `windhop-macos-arm64.dmg`（Apple Silicon）或 `windhop-macos-amd64.dmg`（Intel），拖入 **Applications** 后打开 `Windhop.app`，顶部菜单栏会出现 Windhop 图标。
+   - **Windows**：下载解压 `windhop-windows-amd64.zip`，直接运行 `windhop.exe`（开启 TUN 透明代理时请以管理员身份运行），右下角托盘会出现 Windhop 图标。
    - **Linux**：运行 `./windhop`（带桌面环境自动托盘，无桌面环境自动进入命令行模式）。
 2. **添加节点**：
    - 应用支持零配置直接启动；点击托盘菜单中的 **打开 Web 控制台**（或浏览器访问 `http://127.0.0.1:9090`），在 **节点管理** 中填写服务端地址（如 `your.domain.com:8881`）与 `psk` 保存即可生效。
@@ -131,7 +131,7 @@ export all_proxy=socks5h://127.0.0.1:1080
 
 ### 4. Android 客户端
 
-1. 在手机上安装 Windhop Android APK。
+1. 在手机上下载并安装 `windhop-android-arm64-v8a.apk`。
 2. 打开应用并在 **节点** 页面添加节点，填写服务器地址、端口、`psk` 及传输/拥塞控制参数。
 3. 可按需在 **设置** 中配置分流模式、带宽目标以及 **分应用代理**（绕过或仅代理指定应用）。
 4. 回到 **首页** 点击连接并授予 VPN 权限即可使用，也可通过下拉控制中心快捷磁贴一键开关。

@@ -27,7 +27,9 @@ data class LiveTelemetry(
     val dnsCache: Long = 0L,
     val ruleDomains: Long = 0L,
     val rejectDomains: Long = 0L,
-    val cnCidrs: Long = 0L
+    val cnCidrs: Long = 0L,
+    val rulesUpdatedAtMs: Long = 0L,
+    val rulesVersion: String? = null
 )
 
 data class VpnUiState(
@@ -93,6 +95,8 @@ object WindhopController {
         } else 0L
         val rejectDomains = rulesObj?.optLong("reject_domains", 0L) ?: 0L
         val cnCidrs = rulesObj?.optLong("cn_cidrs", 0L) ?: 0L
+        val rulesUpdatedAtMs = rulesObj?.optLong("updated_at_ms", 0L) ?: 0L
+        val rulesVersion = rulesObj?.optString("version", "")?.ifBlank { null }
         val t = LiveTelemetry(
             channel = json.optString("channel", "quic").uppercase(Locale.US),
             activeCc = if (json.isNull("active_cc")) null else json.optString("active_cc", "").ifBlank { null },
@@ -106,7 +110,9 @@ object WindhopController {
             dnsCache = json.optLong("dns_cache_entries", 0L),
             ruleDomains = ruleDomains,
             rejectDomains = rejectDomains,
-            cnCidrs = cnCidrs
+            cnCidrs = cnCidrs,
+            rulesUpdatedAtMs = rulesUpdatedAtMs,
+            rulesVersion = rulesVersion
         )
         _state.value = _state.value.copy(
             connected = true,

@@ -1,18 +1,26 @@
-.PHONY: help check test build release bundle-macos build-windows build-linux-arm64 build-linux-amd64 build-android-ffi build-android-apk
+.PHONY: help check test release dist checksums \
+        build-linux build-linux-amd64 build-linux-arm64 \
+        build-macos build-macos-arm64 build-macos-amd64 \
+        build-windows build-android-ffi build-android
 
+export PATH := $(HOME)/.cargo/bin:$(PATH)
 PROXY_ENV ?=
 
 help:
-	@echo "Windhop Build Targets:"
+	@echo "Windhop Build Targets (packages output to target/dist/):"
 	@echo "  make check              - Type-check entire Rust workspace"
 	@echo "  make test               - Run all unit + end-to-end integration tests"
-	@echo "  make release            - Build optimized native binaries (windhop-server & windhop)"
-	@echo "  make bundle-macos       - Package macOS menu-bar Windhop.app bundle (LSUIElement)"
-	@echo "  make build-windows      - Cross-compile Windows x64 GUI client (windhop.exe) via cargo-zigbuild"
-	@echo "  make build-android-ffi  - Cross-compile libwindhop_ffi.so (arm64-v8a) via cargo-ndk"
-	@echo "  make build-android-apk  - Build Android arm64-v8a APK (Rust FFI + hev-socks5-tunnel)"
-	@echo "  make build-linux-arm64  - Cross-compile static Linux arm64 server via cargo-zigbuild"
-	@echo "  make build-linux-amd64  - Cross-compile static Linux amd64 server via cargo-zigbuild"
+	@echo "  make release            - Build native host release binaries"
+	@echo "  make build-linux        - Build static Linux amd64 + arm64 server & client (.tar.gz)"
+	@echo "  make build-linux-amd64  - Build static Linux amd64 server & client (.tar.gz)"
+	@echo "  make build-linux-arm64  - Build static Linux arm64 server & client (.tar.gz)"
+	@echo "  make build-macos        - Build macOS arm64 + amd64 .dmg installers"
+	@echo "  make build-macos-arm64  - Build macOS arm64 .dmg installer"
+	@echo "  make build-macos-amd64  - Build macOS amd64 .dmg installer"
+	@echo "  make build-windows      - Build Windows amd64 .zip package"
+	@echo "  make build-android-ffi  - Cross-compile libwindhop_ffi.so (arm64-v8a)"
+	@echo "  make build-android      - Build Android arm64-v8a Release APK"
+	@echo "  make dist               - Build all targets supported on host + SHA256SUMS.txt"
 
 check:
 	$(PROXY_ENV) cargo check --workspace --tests
@@ -20,34 +28,38 @@ check:
 test:
 	$(PROXY_ENV) cargo test --workspace
 
-build:
-	$(PROXY_ENV) cargo build --workspace
-
 release:
 	$(PROXY_ENV) cargo build --workspace --release
 
-bundle-macos: release
-	bash scripts/bundle-macos-app.sh
+build-linux:
+	$(PROXY_ENV) bash scripts/build-linux.sh all
 
-# Requires: rustup + `rustup target add x86_64-pc-windows-gnu` + `zig` + `cargo-zigbuild`
-build-windows:
-	$(PROXY_ENV) cargo zigbuild --release -p windhop-desktop --target x86_64-pc-windows-gnu
-	bash scripts/bundle-windows.sh
-
-# Requires: rustup + `rustup target add aarch64-unknown-linux-musl` + `zig` + `cargo-zigbuild`
-build-linux-arm64:
-	$(PROXY_ENV) cargo zigbuild --release -p windhop-server --target aarch64-unknown-linux-musl
-
-# Requires: rustup + `rustup target add x86_64-unknown-linux-musl` + `zig` + `cargo-zigbuild`
 build-linux-amd64:
-	$(PROXY_ENV) cargo zigbuild --release -p windhop-server --target x86_64-unknown-linux-musl
+	$(PROXY_ENV) bash scripts/build-linux.sh amd64
 
-ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/25.0.8775105
-ANDROID_JAVA_HOME ?= /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+build-linux-arm64:
+	$(PROXY_ENV) bash scripts/build-linux.sh arm64
 
-# Requires: `rustup target add aarch64-linux-android` + `cargo install cargo-ndk`
+build-macos:
+	$(PROXY_ENV) bash scripts/build-macos.sh all
+
+build-macos-arm64:
+	$(PROXY_ENV) bash scripts/build-macos.sh arm64
+
+build-macos-amd64:
+	$(PROXY_ENV) bash scripts/build-macos.sh amd64
+
+build-windows:
+	$(PROXY_ENV) bash scripts/build-windows.sh
+
 build-android-ffi:
-	ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" $(PROXY_ENV) cargo ndk -t arm64-v8a -P 26 -o apps/android/app/src/main/jniLibs build -p windhop-ffi --release
+	$(PROXY_ENV) cargo ndk -t arm64-v8a -P 26 -o apps/android/app/src/main/jniLibs build -p windhop-ffi --release
 
-build-android-apk: build-android-ffi
-	cd apps/android && JAVA_HOME="$(ANDROID_JAVA_HOME)" ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" ./gradlew assembleDebug assembleRelease --no-daemon
+build-android:
+	$(PROXY_ENV) bash scripts/build-android.sh
+
+checksums:
+	bash scripts/checksums.sh
+
+dist: build-linux build-macos build-windows build-android checksums
+	@echo "All release artifacts ready in target/dist/"

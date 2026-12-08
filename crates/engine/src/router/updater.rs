@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rustls::pki_types::ServerName;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windhop_proto::{ALPN_HTTP11, TargetAddr};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
@@ -73,8 +73,41 @@ pub struct UpdatedFileSummary {
 #[derive(Clone, Debug, Serialize)]
 pub struct UpdateRulesReport {
     pub mode: &'static str,
+    pub version: Option<String>,
+    pub updated_at_ms: u64,
     pub total_bytes: usize,
     pub files: Vec<UpdatedFileSummary>,
+}
+
+/// Persisted metadata (`rules-meta.json`) recording rule download timestamp and upstream version tag.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RulesMeta {
+    pub version: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+pub fn load_rules_meta(rules_dir: &Path) -> Option<RulesMeta> {
+    let raw = std::fs::read_to_string(rules_dir.join("rules-meta.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn extract_release_tag_from_url(url: &str) -> Option<String> {
+    let marker = "/releases/download/";
+    let idx = url.find(marker)?;
+    let rest = &url[idx + marker.len()..];
+    let tag = rest.split('/').next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Checks whether managed rule files are missing or older than `auto_update_interval_hours`.
@@ -136,10 +169,14 @@ async fn update_split_rule_files(
 
     let mut files = Vec::with_capacity(targets.len());
     let mut total_bytes = 0usize;
+    let mut detected_version: Option<String> = None;
 
     for (name, url, dest, min_lines) in targets {
         info!(name, url, dest = %dest.display(), "downloading split rule list");
-        let bytes = https_get_bytes(url, transport.as_ref()).await?;
+        let (bytes, final_url) = https_get_bytes_with_url(url, transport.as_ref()).await?;
+        if detected_version.is_none() {
+            detected_version = extract_release_tag_from_url(&final_url);
+        }
         let text = std::str::from_utf8(&bytes)
             .with_context(|| format!("downloaded {name} is not valid UTF-8"))?;
         let valid_lines = text
@@ -163,8 +200,19 @@ async fn update_split_rule_files(
         });
     }
 
+    let updated_at_ms = now_unix_ms();
+    let meta = RulesMeta {
+        version: detected_version.clone(),
+        updated_at_ms,
+    };
+    if let Ok(meta_json) = serde_json::to_vec_pretty(&meta) {
+        let _ = atomic_write(&dir.join("rules-meta.json"), &meta_json);
+    }
+
     Ok(UpdateRulesReport {
         mode: "split",
+        version: detected_version,
+        updated_at_ms,
         total_bytes,
         files,
     })
@@ -238,6 +286,14 @@ pub async fn https_get_bytes(
     initial_url: &str,
     transport: Option<&Arc<WindhopTransport>>,
 ) -> Result<Vec<u8>> {
+    let (bytes, _) = https_get_bytes_with_url(initial_url, transport).await?;
+    Ok(bytes)
+}
+
+async fn https_get_bytes_with_url(
+    initial_url: &str,
+    transport: Option<&Arc<WindhopTransport>>,
+) -> Result<(Vec<u8>, String)> {
     let connector = cached_https_connector()?;
 
     let mut current_url = initial_url.to_string();
@@ -251,7 +307,7 @@ pub async fn https_get_bytes(
         .map_err(|_| anyhow!("download timed out for {current_url}"))??;
 
         match res {
-            FetchOutcome::Body(bytes) => return Ok(bytes),
+            FetchOutcome::Body(bytes) => return Ok((bytes, current_url)),
             FetchOutcome::Redirect(loc) => {
                 if loc.starts_with("https://") {
                     current_url = loc;

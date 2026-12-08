@@ -83,8 +83,8 @@ class AppUpdater(private val context: Context) {
         val downloadUrl = chosen.optString("browser_download_url", "")
         val assetSize = chosen.optLong("size", 0L)
 
-        val versionRegex = Regex("Windhop_v([0-9.]+)_(\\d+)_.*\\.apk", RegexOption.IGNORE_CASE)
-        val match = versionRegex.find(assetName)
+        val legacyVersionRegex = Regex("Windhop_v([0-9.]+)_(\\d+)_.*\\.apk", RegexOption.IGNORE_CASE)
+        val match = legacyVersionRegex.find(assetName)
         val remoteVersionName: String
         val remoteVersionCode: Int
         if (match != null) {

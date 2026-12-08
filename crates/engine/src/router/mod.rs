@@ -13,8 +13,9 @@ pub mod ip_radix;
 pub mod updater;
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -27,9 +28,10 @@ use crate::router::builtin_cn::{
 };
 use crate::router::domain_trie::{DomainMatcher, normalize_domain};
 use crate::router::ip_radix::{IpRadixSet, is_private_or_local_ip};
+use crate::router::updater::load_rules_meta;
 
 /// Snapshot of active loaded routing rule counts (for `/stats` & `/rules/update`).
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct RuleCounts {
     pub cn_domains: usize,
     pub proxy_domains: usize,
@@ -39,6 +41,10 @@ pub struct RuleCounts {
     pub adblock_enabled: bool,
     pub external_domains_loaded: bool,
     pub external_ips_loaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Routing decision for a connection or UDP packet.
@@ -87,6 +93,8 @@ struct RuleTables {
     adblock_enabled: bool,
     external_domains_loaded: bool,
     external_ips_loaded: bool,
+    rules_updated_at_ms: Option<u64>,
+    rules_version: Option<String>,
 }
 
 /// Thread-safe, hot-reloadable routing engine.
@@ -153,6 +161,8 @@ impl Router {
                 adblock_enabled: t.adblock_enabled,
                 external_domains_loaded: t.external_domains_loaded,
                 external_ips_loaded: t.external_ips_loaded,
+                updated_at_ms: t.rules_updated_at_ms,
+                version: t.rules_version.clone(),
             })
             .unwrap_or_default()
     }
@@ -347,6 +357,7 @@ fn compile_tables(
     let proxy_ips = IpRadixSet::new();
     let mut external_domains_loaded = false;
     let mut external_ips_loaded = false;
+    let mut newest_mtime_ms: Option<u64> = None;
 
     // Lightweight split rule files (~1.8 MiB total in `effective_rules_dir()`).
     let dir = cfg.effective_rules_dir();
@@ -359,17 +370,20 @@ fn compile_tables(
         if let Ok(text) = std::fs::read_to_string(&direct_path) {
             cn_domains.insert_rules_text(&text);
             external_domains_loaded = true;
+            newest_mtime_ms = max_opt(newest_mtime_ms, file_mtime_ms(&direct_path));
         }
     }
     if proxy_path.exists() {
         if let Ok(text) = std::fs::read_to_string(&proxy_path) {
             proxy_domains.insert_rules_text(&text);
             external_domains_loaded = true;
+            newest_mtime_ms = max_opt(newest_mtime_ms, file_mtime_ms(&proxy_path));
         }
     }
     if cfg.enable_adblock && reject_path.exists() {
         if let Ok(text) = std::fs::read_to_string(&reject_path) {
             reject_domains.insert_rules_text(&text);
+            newest_mtime_ms = max_opt(newest_mtime_ms, file_mtime_ms(&reject_path));
         }
     }
     if cn_ip_path.exists() {
@@ -377,9 +391,18 @@ fn compile_tables(
             cn_ips.insert_cidrs_text(&text);
             if !cn_ips.is_empty() {
                 external_ips_loaded = true;
+                newest_mtime_ms = max_opt(newest_mtime_ms, file_mtime_ms(&cn_ip_path));
             }
         }
     }
+
+    let meta = load_rules_meta(&dir);
+    let rules_updated_at_ms = meta
+        .as_ref()
+        .map(|m| m.updated_at_ms)
+        .filter(|&ts| ts > 0)
+        .or(newest_mtime_ms);
+    let rules_version = meta.and_then(|m| m.version);
 
     // Embedded fallback layer:
     // - Domains: compact ~250-entry domestic/foreign list until background split download finishes.
@@ -454,6 +477,26 @@ fn compile_tables(
         adblock_enabled: cfg.enable_adblock,
         external_domains_loaded,
         external_ips_loaded,
+        rules_updated_at_ms,
+        rules_version,
+    }
+}
+
+fn file_mtime_ms(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn max_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 

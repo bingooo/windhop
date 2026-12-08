@@ -877,7 +877,10 @@ async function pollStats() {
 
     if (s.rules) {
       const total = (s.rules.cn_domains || 0) + (s.rules.proxy_domains || 0);
-      $('rules-desc').textContent = `自动维护 · ${total.toLocaleString()} 条域名 · ${s.rules.cn_cidrs || 0} 条国内 IP`;
+      const srcLabel = s.rules.external_domains_loaded ? '自动维护' : '内置规则';
+      const ver = s.rules.version ? ` · v${s.rules.version}` : '';
+      const ts = s.rules.updated_at_ms ? ` · 更新于 ${new Date(s.rules.updated_at_ms).toLocaleString()}` : '';
+      $('rules-desc').textContent = `${srcLabel} · ${total.toLocaleString()} 条域名 · ${s.rules.cn_cidrs || 0} 条国内 IP${ver}${ts}`;
     }
 
     setSegActive('route-seg', s.route_mode);
