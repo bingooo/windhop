@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Adaptive icon 66dp safe zone (auto adapts Light & Dark via @color/hero_logo_fg) -->
+    <group
+        android:scaleX="0.068"
+        android:scaleY="0.068"
+        android:translateX="19.18"
+        android:translateY="19.86">
+        <path
+            android:pathData="M174,614 C336,614 416,298 564,298 C674,298 724,468 850,468"
+            android:strokeColor="@color/hero_logo_fg"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="58" />
+        <path
+            android:pathData="M276,706 L788,706"
+            android:strokeColor="@color/hero_logo_fg_sub"
+            android:strokeLineCap="round"
+            android:strokeWidth="46" />
+    </group>
+</vector>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/nav_graph"
+    app:startDestination="@id/nav_home">
+
+    <fragment
+        android:id="@+id/nav_home"
+        android:name="com.windhop.android.HomeFragment"
+        android:label="@string/app_name">
+        <action
+            android:id="@+id/action_home_to_logs"
+            app:destination="@id/nav_logs" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/nav_nodes"
+        android:name="com.windhop.android.NodesFragment"
+        android:label="@string/tab_nodes" />
+
+    <fragment
+        android:id="@+id/nav_settings"
+        android:name="com.windhop.android.SettingsFragment"
+        android:label="@string/tab_settings">
+        <action
+            android:id="@+id/action_settings_to_applist"
+            app:destination="@id/nav_applist" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/nav_logs"
+        android:name="com.windhop.android.LogFragment"
+        android:label="@string/live_logs_title" />
+
+    <fragment
+        android:id="@+id/nav_applist"
+        android:name="com.windhop.android.AppListFragment"
+        android:label="@string/applist_title" />
+
+</navigation>

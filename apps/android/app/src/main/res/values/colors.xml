@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_color">#111318</color>
+    <color name="brand_primary">#111318</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="brand_secondary">#525866</color>
+    <color name="brand_secondary_container">#E6E8EE</color>
+    <color name="brand_on_secondary_container">#111318</color>
+    <color name="brand_outline">#D4D8E1</color>
+    <color name="button_enable">#111318</color>
+    <color name="button_disable">#ECEEF2</color>
+    <color name="button_disable_fg">#111318</color>
+    <color name="status_connected">#111318</color>
+    <color name="status_idle">#717888</color>
+    <color name="card_stroke">#1A111318</color>
+    <color name="divider_subtle">#12111318</color>
+    <color name="pill_active_bg">#12111318</color>
+    <color name="pill_active_fg">#111318</color>
+    <color name="tag_proxy_bg">#18111318</color>
+    <color name="tag_proxy_fg">#111318</color>
+    <color name="tag_direct_bg">#0D111318</color>
+    <color name="tag_direct_fg">#525866</color>
+    <color name="tag_reject_bg">#16DC2626</color>
+    <color name="tag_reject_fg">#B91C1C</color>
+    <!-- Launcher adaptive icon (pure monochrome, auto adapts Light/Dark) -->
+    <color name="hero_logo_bg">#FFFFFF</color>
+    <color name="hero_logo_fg">#111318</color>
+    <color name="hero_logo_fg_sub">#8C111318</color>
+    <!-- Home hero medallion: quiet outlined when idle, inverted solid ink when connected -->
+    <color name="hero_badge_idle_bg">#FFFFFF</color>
+    <color name="hero_badge_idle_fg">#6B7280</color>
+    <color name="hero_badge_active_bg">#111318</color>
+    <color name="hero_badge_active_fg">#FFFFFF</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

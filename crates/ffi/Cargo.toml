@@ -1,0 +1,22 @@
+[package]
+name = "windhop-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mobile JNI & C-ABI bridge exposing windhop-engine to Android/iOS"
+
+[lib]
+name = "windhop_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windhop-engine = { path = "../engine" }
+windhop-tun = { path = "../tun", default-features = false }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true

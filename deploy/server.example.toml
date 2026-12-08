@@ -1,0 +1,48 @@
+# Windhop Server Configuration Example
+#
+# Recommended location on Linux: /etc/windhop/server.toml
+# Run: windhop-server -c /etc/windhop/server.toml
+
+# ── Listeners (arbitrary custom ports supported; does NOT have to be 443) ──
+quic_listen = "[::]:8881"
+tcp_listen  = "[::]:8881"
+
+# ── Authentication (Pre-Shared Key; derive a strong random string) ─────────
+# Generate with: openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+psk = "REPLACE_WITH_YOUR_RANDOM_PSK"
+
+# Optional multi-user keys:
+# psks = ["user-2-psk", "user-3-psk"]
+
+# ── TLS Certificate (choose Option A OR Option B) ──────────────────────────
+# Option A (Recommended — Built-in Auto Let's Encrypt, zero external tools):
+#   Only requires your domain DNS A/AAAA pointing to this VPS and TCP port 80
+#   open during the ~5s issuance/renewal window (port 80 is closed afterward).
+#   Certificates are cached in <config_dir>/acme/<domain>/ and auto-renewed
+#   30 days before expiry with zero downtime.
+acme_domain = "your.domain.com"
+# acme_email  = "you@example.com"     # optional Let's Encrypt expiry notices
+# acme_http_listen = "[::]:80"        # ephemeral HTTP-01 listener address
+
+# Option B (Manual / acme.sh / certbot PEM files — auto hot-reloaded every 60s):
+# cert_path = "/etc/letsencrypt/live/your.domain.com/fullchain.pem"
+# key_path  = "/etc/letsencrypt/live/your.domain.com/privkey.pem"
+# cert_reload_secs = 60
+
+# ── Congestion Control & Bandwidth Limits ──────────────────────────────────
+# "brutal" (recommended for high-loss/cross-border links) or "bbr"
+congestion  = "auto"
+max_tx_mbps = 100   # Server -> Client max download bandwidth (Mbps)
+max_rx_mbps = 100   # Client -> Server max upload bandwidth (Mbps)
+
+# ── Stealth Fallback for Unauthenticated Probes ────────────────────────────
+# When omitted, Windhop serves a clean built-in static HTTPS/HTTP3 site.
+# To reverse-proxy a real local web service (e.g. Nginx/Caddy on 127.0.0.1:8080):
+# fallback_addr = "127.0.0.1:8080"
+
+# ── Advanced Defaults (usually no need to change) ──────────────────────────
+# auth_path = "/_whp"
+# max_concurrent_streams = 256
+# max_udp_sessions = 1024
+# idle_timeout_secs = 60
+# log_level = "info"

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect x="8" y="8" width="1008" height="1008" rx="220" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="16"/>
+  <g fill="none" stroke="#111318" stroke-linecap="round" stroke-linejoin="round" transform="translate(0, 10)">
+    <!-- Asymmetric forward-leaning soaring wind-hop crest -->
+    <path stroke-width="58" d="M174 614 C336 614 416 298 564 298 C674 298 724 468 850 468"/>
+    <!-- Calm flat trailing slipstream -->
+    <path stroke-width="46" opacity="0.52" d="M276 706 L788 706"/>
+  </g>
+</svg>

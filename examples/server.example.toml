@@ -1,0 +1,42 @@
+# Windhop Server Configuration Example (Phase 1)
+# Copy to `server.toml` and fill in your domain certificate & PSK.
+
+# Arbitrary custom ports are supported (can be 443 or any high port; UDP & TCP may differ).
+quic_listen = "[::]:443"
+tcp_listen  = "[::]:443"
+
+# Pre-shared key (change to a strong random string, e.g. `openssl rand -base64 32`)
+psk = "CHANGE_ME_TO_A_STRONG_SECRET"
+# Optional additional keys for multi-user support:
+# psks = ["second-user-key"]
+
+# HTTP/3 authentication endpoint path (default "/_whp")
+auth_path = "/_whp"
+
+# PEM certificate chain and private key (automatically hot-reloaded on mtime change)
+cert_path = "/etc/letsencrypt/live/example.com/fullchain.pem"
+key_path  = "/etc/letsencrypt/live/example.com/privkey.pem"
+cert_reload_secs = 60
+
+# Congestion controller: "brutal" (recommended for high-loss links) or "bbr"
+congestion = "auto"
+
+# Bandwidth hard ceilings (Mbps) — set close to your actual link capacity to avoid self-congestion
+max_tx_mbps = 60    # Server -> Client download ceiling
+max_rx_mbps = 50    # Client -> Server upload ceiling (advertised in X-Windhop-Tx)
+
+# Seamless Web Fallback backend (e.g. local Nginx/Caddy on 127.0.0.1:8080).
+# Strongly recommended in production so active probers see a real website.
+# fallback_addr = "127.0.0.1:8080"
+# Only set `fallback_h2c = true` if `fallback_addr` speaks cleartext HTTP/2 (h2c).
+fallback_h2c = false
+fallback_timeout_secs = 10
+
+# Resource bounds & security
+max_concurrent_streams = 256
+max_udp_sessions = 1024
+idle_timeout_secs = 60
+allow_cgnat = false
+allow_private_targets = false
+
+log_level = "info"

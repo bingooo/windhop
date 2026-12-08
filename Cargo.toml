@@ -1,0 +1,77 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto",
+    "crates/server",
+    "crates/engine",
+    "crates/tun",
+    "crates/ffi",
+    "crates/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7", features = ["rt"] }
+bytes = "1"
+futures-util = "0.3"
+
+# QUIC & HTTP/3
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "log", "bloom"] }
+quinn-proto = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "log", "bloom"] }
+h3 = "0.0.8"
+h3-quinn = { version = "0.0.10", default-features = false }
+http = "1"
+
+# TLS
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+rustls-pemfile = "2"
+rustls-native-certs = "0.8"
+webpki-roots = "0.26"
+
+# Crypto & Encoding (auth only, zero data-plane encryption)
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+base64 = "0.22"
+rand = "0.9"
+
+# Config, CLI & Observability
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# DNS wire codec
+hickory-proto = { version = "0.25", default-features = false }
+
+# Desktop Tray & Event Loop (Phase 3)
+tray-icon = "0.21"
+muda = "0.17"
+winit = "0.30"
+
+# Desktop TUN & Userspace TCP/IP Stack (Phase 3)
+tun-rs = { version = "2", features = ["async"] }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }
+
+# Mobile FFI / JNI Bridge (Phase 4)
+jni = "0.21"
+
+# Testing
+rcgen = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

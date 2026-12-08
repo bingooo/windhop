@@ -1,0 +1,88 @@
+# Windhop Client Configuration Example (Phase 2 Full Engine)
+# Copy to `client.toml` and run: `windhop -c client.toml`
+
+# Server address (domain:port or ip:port; arbitrary custom port supported)
+server = "example.com:443"
+
+# Optional separate TCP fallback address if TCP runs on a different port than QUIC:
+# tcp_server = "example.com:8443"
+
+# Optional TLS SNI override (defaults to host part of `server`)
+# sni = "example.com"
+
+# Must match the server's `psk` (or one of `psks`)
+psk = "CHANGE_ME_TO_A_STRONG_SECRET"
+auth_path = "/_whp"
+
+# Local inbounds & control API
+socks5_listen = "127.0.0.1:1080"
+http_listen   = "127.0.0.1:8080"
+dns_listen    = "127.0.0.1:1053"
+api_listen    = "127.0.0.1:9090"
+
+# Transport mode: "auto" (QUIC primary + auto TCP fallback), "quic", or "tcp"
+transport = "auto"
+
+# QUIC congestion control: "auto" (adaptive BBR/Brutal, recommended), "brutal", or "bbr"
+congestion = "auto"
+
+# Client bandwidth ceilings (Mbps) — set close to actual link capacity; negotiated as min(client, server)
+max_rx_mbps = 60    # Desired download ceiling (sent in X-Windhop-Rx)
+max_tx_mbps = 30    # Desired upload ceiling (capped by server X-Windhop-Tx)
+
+quic_connect_timeout_ms = 5000
+quic_keepalive_secs = 15
+idle_timeout_secs = 60
+
+# TCP 1:1 idle pre-warm pool (only active when TCP fallback is in use)
+tcp_pool_size = 3
+tcp_pool_ttl_secs = 45
+
+# Optional custom CA cert (or set insecure_skip_verify = true ONLY for local self-signed tests)
+# ca_cert = "/path/to/ca.pem"
+insecure_skip_verify = false
+
+log_level = "info"
+
+[routing]
+# Routing mode: "rule" (China direct / foreign proxy), "global", or "direct"
+mode = "rule"
+builtin_cn = true
+sniffing = true
+
+# Optional ad/tracker blocking (default false to save ~4 MiB download and ~25 MiB RAM)
+enable_adblock = false
+
+# Default lightweight auto-updated split rules (~1.8 MiB total: direct-list + proxy-list + cn-ip)
+# Stored automatically in OS user data dir (macOS: ~/Library/Application Support/Windhop/rules)
+# or override via `rules_dir = "rules"`.
+auto_update_rules = true
+auto_update_interval_hours = 168
+
+# Custom rules (supports bare suffix, `full:exact.com`, `keyword:foo`, Clash `'+.example.com'`)
+direct_domains = []
+proxy_domains  = []
+reject_domains = []
+direct_cidrs   = []
+proxy_cidrs    = []
+# Optional extra Loyalsoldier `.txt` or Clash YAML `payload:` files (hot-reloadable via POST /rules/reload)
+# direct_domain_files = ["/path/to/extra-direct.txt"]
+# proxy_domain_files  = ["/path/to/extra-proxy.txt"]
+# reject_domain_files = ["/path/to/extra-reject.txt"]
+# direct_ip_files     = ["/path/to/extra-cn-ip.txt"]
+
+[dns]
+# Domestic direct DoH upstreams (Alibaba + Tencent)
+cn_doh_urls = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"]
+# Foreign proxy DNS queried over QUIC RFC 9221 Datagram
+proxy_dns_servers = ["1.1.1.1:53", "8.8.8.8:53"]
+filter_aaaa = false
+cache_size = 4096
+reverse_map_size = 8192
+timeout_ms = 3000
+
+# Optional named node profiles for hot-switching via `POST /config {"node": "..."}`
+# [[nodes]]
+# name = "us-west"
+# server = "example.com:443"
+# psk = "CHANGE_ME"
