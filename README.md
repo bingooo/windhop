@@ -7,13 +7,6 @@
 <p align="center">
   <strong>轻量、高性能、抗高丢包的全平台私有代理协议与客户端套件</strong>
 </p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Protocol-v1-111318?style=flat-square" alt="Protocol v1" />
-  <img src="https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Android-2563EB?style=flat-square" alt="Platforms" />
-  <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License: MIT" />
-</p>
-
 ---
 
 **Windhop** 是一套基于 Rust 打造的私有代理协议与全平台客户端，面向高丢包、存在网络抖动与乱序的跨境网络环境设计，兼顾传输效率、抗封锁伪装与低资源占用。
@@ -81,7 +74,10 @@ systemctl restart windhop-server
 ### 2. 桌面端使用（macOS / Windows / Linux）
 
 1. **启动应用**：
-   - **macOS**：下载 `windhop-macos-arm64.dmg`（Apple Silicon）或 `windhop-macos-amd64.dmg`（Intel），拖入 **Applications** 后打开 `Windhop.app`，顶部菜单栏会出现 Windhop 图标。
+   - **macOS**：下载 `windhop-macos-arm64.dmg`（Apple Silicon）或 `windhop-macos-amd64.dmg`（Intel），拖入 **Applications** 后打开 `Windhop.app`，顶部菜单栏会出现 Windhop 图标。若首次打开提示“已损坏”或无法验证开发者，在终端执行一次解除隔离属性命令即可：
+     ```bash
+     xattr -cr /Applications/Windhop.app
+     ```
    - **Windows**：下载解压 `windhop-windows-amd64.zip`，直接运行 `windhop.exe`（开启 TUN 透明代理时请以管理员身份运行），右下角托盘会出现 Windhop 图标。
    - **Linux**：运行 `./windhop`（带桌面环境自动托盘，无桌面环境自动进入命令行模式）。
 2. **添加节点**：
