@@ -35,9 +35,10 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-zigbuild,zig
+          tool: cargo-zigbuild
       - name: Build static Linux server & headless client archives
         run: bash scripts/build-linux.sh all
       - uses: actions/upload-artifact@v4
@@ -90,11 +91,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Install Android NDK 25.0.8775105
+      - name: Configure Android SDK & NDK
         run: |
-          sdkmanager "ndk;25.0.8775105"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/25.0.8775105" >> "$GITHUB_ENV"
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          if [[ ! -d "${SDK_DIR}/ndk/25.0.8775105" ]]; then
+            "${SDKMANAGER}" "ndk;25.0.8775105"
+          fi
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_DIR}/ndk/25.0.8775105" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
