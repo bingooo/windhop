@@ -35,8 +35,9 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - uses: mlugg/setup-zig@v2
-      - uses: taiki-e/install-action@cargo-zigbuild
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,zig
       - name: Build static Linux server & headless client archives
         run: bash scripts/build-linux.sh all
       - uses: actions/upload-artifact@v4
@@ -98,7 +99,9 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-ndk
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - name: Build Android FFI and Release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -106,7 +109,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
             echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
             export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
           fi

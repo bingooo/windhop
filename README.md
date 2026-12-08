@@ -137,7 +137,3 @@ export all_proxy=socks5h://127.0.0.1:1080
 4. 回到 **首页** 点击连接并授予 VPN 权限即可使用，也可通过下拉控制中心快捷磁贴一键开关。
 
 ---
-
-## License
-
-本项目采用 [MIT License](Cargo.toml) 开源。
