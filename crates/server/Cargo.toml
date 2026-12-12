@@ -30,6 +30,7 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+socket2 = "0.6"
 instant-acme = { version = "0.8", features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
 x509-parser = "0.18"
 

@@ -24,6 +24,7 @@ use tracing::{debug, info, trace, warn};
 
 use crate::cert::build_rustls_server_config;
 use crate::config::{CongestionMode, ServerConfig};
+use crate::configure_outbound_tcp;
 use crate::fallback::serve_http3_fallback;
 use crate::quic_demux::{DemuxConnection, H3BidiItem};
 use crate::ssrf::{SsrfError, SsrfPolicy};
@@ -183,7 +184,7 @@ async fn handle_quic_connection(
     //   everything else is seamlessly passed to HTTP/3 with the peeked byte prepended.
     let demux_conn = conn.clone();
     let demux_auth = authenticated.clone();
-    let demux_idle = Duration::from_secs(cfg.idle_timeout_secs);
+    let udp_idle = Duration::from_secs(cfg.idle_timeout_secs.min(180));
     let demux_task = tokio::spawn(async move {
         loop {
             match demux_conn.accept_bi().await {
@@ -201,7 +202,7 @@ async fn handle_quic_connection(
                         match recv.read_exact(&mut magic).await {
                             Ok(()) => {
                                 if magic[0] == QUIC_STREAM_MAGIC {
-                                    handle_quic_proxy_stream(send, recv, ssrf, demux_idle).await;
+                                    handle_quic_proxy_stream(send, recv, ssrf, udp_idle).await;
                                 } else {
                                     let _ = tx.send(Ok((send, recv, Some(magic[0])))).await;
                                 }
@@ -276,7 +277,7 @@ async fn handle_quic_connection(
                     if !datagram_started.swap(true, Ordering::AcqRel) {
                         let d_conn = conn.clone();
                         let max_udp = cfg.max_udp_sessions;
-                        let idle = Duration::from_secs(cfg.idle_timeout_secs);
+                        let idle = Duration::from_secs(cfg.idle_timeout_secs.min(180));
                         dgram_task = Some(tokio::spawn(async move {
                             run_quic_datagram_relay(d_conn, ssrf, max_udp, idle).await;
                         }));
@@ -397,7 +398,7 @@ async fn handle_quic_proxy_stream(
                         return;
                     }
                 };
-            let _ = target_tcp.set_nodelay(true);
+            configure_outbound_tcp(&target_tcp);
 
             if QuicServerStreamHeader::ok().write_to(&mut send).await.is_err() {
                 return;

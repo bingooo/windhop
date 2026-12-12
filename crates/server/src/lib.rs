@@ -136,3 +136,15 @@ impl Server {
         }
     }
 }
+
+/// Applies `TCP_NODELAY` and OS-level `SO_KEEPALIVE` (`120s` idle + `30s` probe interval)
+/// on server outbound TCP sockets so long-lived client streams (e.g. push/SSH/WebSocket)
+/// are not silently dropped by upstream NAT/firewalls.
+pub(crate) fn configure_outbound_tcp(stream: &tokio::net::TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(120))
+        .with_interval(Duration::from_secs(30));
+    let sock = socket2::SockRef::from(stream);
+    let _ = sock.set_tcp_keepalive(&keepalive);
+}

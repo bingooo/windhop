@@ -402,7 +402,7 @@ pub struct EngineConfig {
     #[serde(default = "default_quic_keepalive_secs")]
     pub quic_keepalive_secs: u64,
 
-    /// Idle timeout in seconds (default `60`).
+    /// Idle timeout in seconds (default `900` = 15 minutes, keeps long-lived TCP/FCM streams alive).
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
 
@@ -476,7 +476,7 @@ fn default_quic_keepalive_secs() -> u64 {
 }
 
 fn default_idle_timeout_secs() -> u64 {
-    60
+    900
 }
 
 fn default_tcp_pool_size() -> usize {

@@ -22,6 +22,7 @@ use tracing::{debug, info, warn};
 
 use crate::cert::build_rustls_server_config;
 use crate::config::ServerConfig;
+use crate::configure_outbound_tcp;
 use crate::fallback::serve_tcp_fallback;
 use crate::ssrf::SsrfPolicy;
 use crate::udp_relay::handle_udp_stream;
@@ -221,7 +222,7 @@ async fn handle_tcp_connection(
                         return;
                     }
                 };
-            let _ = target_tcp.set_nodelay(true);
+            configure_outbound_tcp(&target_tcp);
 
             // Per SPEC §5.3: TCP fallback sends NO extra response header; enter zero-copy relay immediately.
             let _ = tokio::io::copy_bidirectional(&mut tls, &mut target_tcp).await;
@@ -232,7 +233,7 @@ async fn handle_tcp_connection(
                 read_half,
                 write_half,
                 ssrf,
-                Duration::from_secs(cfg.idle_timeout_secs),
+                Duration::from_secs(cfg.idle_timeout_secs.min(180)),
             )
             .await;
         }
