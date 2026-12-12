@@ -3,6 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bytes::{BufMut, Bytes, BytesMut};
@@ -77,6 +78,7 @@ impl Socks5Server {
                 }
                 Err(err) => {
                     warn!(error = %err, "SOCKS5 accept error");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         }

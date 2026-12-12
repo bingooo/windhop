@@ -373,6 +373,7 @@ impl DnsServer {
                     }
                     Err(err) => {
                         warn!(error = %err, "DNS TCP accept error");
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     }
                 }
             }

@@ -47,6 +47,8 @@ const DUPLEX_BUF: usize = 256 * 1024;
 const BRIDGE_CHUNK_SIZE: usize = 64 * 1024;
 const UDP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RX_BATCH: usize = 64;
+const MAX_TCP_FLOWS: usize = 1024;
+const MAX_UDP_FLOWS: usize = 4096;
 
 /// Configuration for the desktop TUN transparent proxy.
 #[derive(Clone, Debug)]
@@ -211,21 +213,41 @@ pub async fn start_tun(
     );
 
     let route_guard = if cfg.auto_route {
-        Some(RouteGuard::install(
+        Some(Arc::new(std::sync::Mutex::new(RouteGuard::install(
             &iface_name,
             cfg.ipv4_addr,
             cfg.ipv4_peer,
             tun_if_index,
             &cfg.exclude_ips,
-        )?)
+        )?)))
     } else {
         None
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let iface_for_task = iface_name.clone();
+    let refresh_route_guard = route_guard.clone();
     let worker = tokio::spawn(async move {
         let _route_guard = route_guard;
+        let refresh_task = tokio::spawn(async move {
+            #[cfg(target_os = "macos")]
+            {
+                let mut refresh = tokio::time::interval(Duration::from_secs(30));
+                refresh.tick().await;
+                loop {
+                    refresh.tick().await;
+                    if let Some(route_guard) = &refresh_route_guard {
+                        if let Ok(mut guard) = route_guard.lock() {
+                            guard.refresh();
+                        }
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                std::future::pending::<()>().await;
+            }
+        });
         if let Err(err) = run_tun_loop(
             TunPacketDevice::Desktop(dev),
             cfg,
@@ -239,6 +261,7 @@ pub async fn start_tun(
         } else {
             info!(iface = %iface_for_task, "TUN event loop stopped cleanly");
         }
+        refresh_task.abort();
         // `_route_guard` drops here, guaranteeing OS route rollback!
     });
 
@@ -751,7 +774,11 @@ fn handle_incoming_packet(
                         dst: SocketAddrV4::new(dst_ip, tcp_hdr.dst_port),
                     };
                     if tcp_hdr.is_syn_only() && !tcp_flows.contains_key(&key) {
-                        spawn_tcp_flow(key, sockets, tcp_flows, outbound, stack_notify);
+                        if tcp_flows.len() < MAX_TCP_FLOWS {
+                            spawn_tcp_flow(key, sockets, tcp_flows, outbound, stack_notify);
+                        } else {
+                            trace!(?key, "TUN TCP flow limit reached; dropping SYN");
+                        }
                     }
                     true
                 } else {
@@ -802,6 +829,10 @@ fn handle_incoming_packet(
                     } else {
                         let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
                         let _ = tx.try_send(udp_pkt.payload.to_vec());
+                        if udp_flows.len() >= MAX_UDP_FLOWS {
+                            vdev.recycle_rx_buf(pkt);
+                            return;
+                        }
                         udp_flows.insert(
                             key,
                             ActiveUdpFlow {

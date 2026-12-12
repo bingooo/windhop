@@ -93,9 +93,12 @@ pub struct DefaultRouteV4 {
 #[derive(Debug)]
 pub struct RouteGuard {
     tun_name: String,
+    tun_addr: Ipv4Addr,
     tun_peer: Ipv4Addr,
     tun_if_index: Option<u32>,
     orig_gateway: Option<Ipv4Addr>,
+    phys_if_index: Option<u32>,
+    phys_if_name: Option<String>,
     pinned_hosts: Vec<Ipv4Addr>,
     split_installed: bool,
     bypass_installed: bool,
@@ -137,9 +140,12 @@ impl RouteGuard {
 
         let mut guard = Self {
             tun_name: tun_name.to_owned(),
+            tun_addr: tun_addr,
             tun_peer,
             tun_if_index,
             orig_gateway: phys.gateway,
+            phys_if_index: phys.if_index,
+            phys_if_name: phys.if_name.clone(),
             pinned_hosts: Vec::new(),
             split_installed: false,
             bypass_installed: false,
@@ -213,6 +219,54 @@ impl RouteGuard {
         }
 
         info!(tun = %self.tun_name, "TUN routing table rolled back cleanly");
+    }
+
+    /// Refreshes the physical-interface bypass and proxy host routes after a network change,
+    /// such as macOS waking from sleep or switching Wi-Fi interfaces.
+    pub fn refresh(&mut self) {
+        let phys = match detect_default_route_v4(
+            &self.tun_name,
+            self.tun_addr,
+            self.tun_peer,
+            self.tun_if_index,
+        ) {
+            Ok(phys) => phys,
+            Err(err) => {
+                warn!(tun = %self.tun_name, error = %err, "failed to refresh TUN physical route");
+                return;
+            }
+        };
+
+        let route_changed = phys.gateway != self.orig_gateway
+            || phys.if_index != self.phys_if_index
+            || phys.if_name != self.phys_if_name;
+
+        if phys.if_index.is_some() || phys.if_name.is_some() {
+            set_bypass_interface(BypassInterface {
+                if_index: phys.if_index,
+                if_name: phys.if_name.clone(),
+            });
+            self.bypass_installed = true;
+        }
+
+        if route_changed && !self.pinned_hosts.is_empty() {
+            if let Some(old_gw) = self.orig_gateway {
+                for ip in &self.pinned_hosts {
+                    let _ = delete_host_route_v4(*ip, old_gw);
+                }
+            }
+            if let Some(new_gw) = phys.gateway {
+                for ip in &self.pinned_hosts {
+                    if let Err(err) = add_host_route_v4(*ip, new_gw, phys.if_index) {
+                        warn!(ip = %ip, gw = %new_gw, error = %err, "failed to refresh pinned bypass route");
+                    }
+                }
+            }
+        }
+
+        self.orig_gateway = phys.gateway;
+        self.phys_if_index = phys.if_index;
+        self.phys_if_name = phys.if_name;
     }
 }
 

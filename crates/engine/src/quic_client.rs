@@ -282,6 +282,7 @@ impl QuicTransport {
                 return Ok(existing.clone());
             }
             warn!(reason = ?existing.conn.close_reason(), "previous QUIC session closed; reconnecting");
+            *guard = None;
         }
 
         let new_session = Arc::new(self.connect_fresh().await?);

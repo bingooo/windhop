@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use windhop_proto::TargetAddr;
@@ -53,6 +54,7 @@ impl HttpProxyServer {
                 }
                 Err(err) => {
                     warn!(error = %err, "HTTP proxy accept error");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         }

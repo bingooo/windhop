@@ -9,6 +9,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -179,6 +180,7 @@ impl ApiServer {
                 }
                 Err(err) => {
                     warn!(error = %err, "API accept error");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         }
@@ -189,7 +191,9 @@ async fn handle_api_request(mut stream: TcpStream, ctx: Arc<ApiContext>) -> Resu
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
-        let n = stream.read(&mut tmp).await?;
+        let n = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut tmp))
+            .await
+            .context("API request header timed out")??;
         if n == 0 {
             return Ok(());
         }
