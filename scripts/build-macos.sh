@@ -15,7 +15,7 @@ mkdir -p "${DIST_DIR}"
 export PATH="${HOME}/.cargo/bin:${PATH}"
 
 VERSION="$(grep -m1 '^version =' "${ROOT_DIR}/Cargo.toml" | cut -d'"' -f2 || true)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 HOST_ARCH="$(uname -m)"
 
 case "${ARCH_FILTER}" in
