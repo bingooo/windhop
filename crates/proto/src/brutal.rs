@@ -28,10 +28,10 @@ pub const MAX_LOSS_RATE: f64 = 0.80;
 pub const ADAPTIVE_MAX_LOSS_RATE: f64 = 0.40;
 
 /// Minimum packet samples in the 5-second window before Auto mode considers switching BBR → Brutal.
-pub const ADAPTIVE_MIN_SAMPLES: u64 = 100;
+pub const ADAPTIVE_MIN_SAMPLES: u64 = 40;
 
-/// Loss threshold to trigger Auto BBR → Brutal when RTT is stable (4.0%).
-pub const ADAPTIVE_UPGRADE_LOSS_RATE: f64 = 0.04;
+/// Loss threshold to trigger Auto BBR → Brutal when RTT is stable (2.5%).
+pub const ADAPTIVE_UPGRADE_LOSS_RATE: f64 = 0.025;
 
 /// Loss threshold below which Auto Brutal → BBR recovers once the link clears (1.5%).
 pub const ADAPTIVE_RECOVER_LOSS_RATE: f64 = 0.015;
@@ -39,8 +39,11 @@ pub const ADAPTIVE_RECOVER_LOSS_RATE: f64 = 0.015;
 /// Extreme loss threshold above which Auto Brutal backs off to BBR to avoid fighting UDP QoS (45%).
 pub const ADAPTIVE_QOS_BACKOFF_LOSS_RATE: f64 = 0.45;
 
-/// Hold duration before upgrading BBR → Brutal (2 seconds).
-pub const ADAPTIVE_UPGRADE_HOLD: Duration = Duration::from_secs(2);
+/// Hold duration before upgrading BBR → Brutal (800 ms, responsive to short web/video bursts).
+pub const ADAPTIVE_UPGRADE_HOLD: Duration = Duration::from_millis(800);
+
+/// Grace period before mild RTT jitter resets an in-progress BBR → Brutal upgrade timer (500 ms).
+pub const ADAPTIVE_UPGRADE_RESET_GRACE: Duration = Duration::from_millis(500);
 
 /// Hold duration before backing off Brutal → BBR on congestion/QoS (3 seconds).
 pub const ADAPTIVE_CONGESTION_HOLD: Duration = Duration::from_secs(3);
@@ -60,8 +63,8 @@ pub const ADAPTIVE_MIN_RTT_WINDOW: Duration = Duration::from_secs(300);
 /// Minimum packet samples in the 5-second window for UI/telemetry loss display (compensation still uses `MIN_SAMPLE_PACKETS = 50`).
 pub const DISPLAY_MIN_SAMPLE_PACKETS: u64 = 5;
 
-/// Minimum cooldown between mode switches to avoid flapping (12 seconds).
-pub const ADAPTIVE_COOLDOWN: Duration = Duration::from_secs(12);
+/// Minimum cooldown between mode switches to avoid flapping (8 seconds).
+pub const ADAPTIVE_COOLDOWN: Duration = Duration::from_secs(8);
 
 /// Reason why `AdaptiveController` switched between BBR and Brutal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -605,8 +608,8 @@ impl ControllerFactory for AdaptiveConfig {
 ///
 /// - Starts in **BBR** (low-latency, standard HTTP/3 traffic profile, unconstrained bandwidth).
 /// - Upgrades **BBR → Brutal** (capped at 40% ≈ 1.67× compensation) when sustained non-congestive
-///   random loss is observed (`loss > 4%`, `samples >= 100`, and `srtt <= min_rtt * 1.35 + 25ms`
-///   for ≥ 2s).
+///   random loss is observed (`loss > 2.5%`, `samples >= 40`, and `srtt <= min_rtt * 1.50 + 35ms`
+///   for ≥ 800ms).
 /// - Reverts **Brutal → BBR** when either:
 ///   - Real queue congestion / ISP UDP QoS is detected (`srtt > min_rtt * 1.8 + 60ms` or
 ///     `loss > 45%` for ≥ 3s), OR
@@ -620,6 +623,7 @@ pub struct AdaptiveController {
     min_rtt_at: Option<Instant>,
     smoothed_rtt: Duration,
     upgrade_since: Option<Instant>,
+    upgrade_jitter_since: Option<Instant>,
     congestion_since: Option<Instant>,
     recover_since: Option<Instant>,
     last_high_loss_at: Option<Instant>,
@@ -641,6 +645,7 @@ impl AdaptiveController {
             min_rtt_at: None,
             smoothed_rtt: DEFAULT_INITIAL_RTT,
             upgrade_since: None,
+            upgrade_jitter_since: None,
             congestion_since: None,
             recover_since: None,
             last_high_loss_at: None,
@@ -693,6 +698,7 @@ impl AdaptiveController {
         self.handle.set_active_mode(to);
         self.last_switch = Some(now);
         self.upgrade_since = None;
+        self.upgrade_jitter_since = None;
         self.congestion_since = None;
         self.recover_since = None;
         if to == ActiveCcMode::Brutal {
@@ -712,22 +718,31 @@ impl AdaptiveController {
     }
 
     fn evaluate_mode(&mut self, now: Instant) {
+        let (raw_loss, samples) = self.brutal.raw_loss_and_samples(now);
+
+        if self.mode == ActiveCcMode::Brutal
+            && samples >= MIN_SAMPLE_PACKETS
+            && raw_loss >= ADAPTIVE_RECOVER_LOSS_RATE
+        {
+            self.last_high_loss_at = Some(now);
+        }
+
         if let Some(last) = self.last_switch {
             if now.saturating_duration_since(last) < ADAPTIVE_COOLDOWN {
                 return;
             }
         }
 
-        let (raw_loss, samples) = self.brutal.raw_loss_and_samples(now);
-
         match self.mode {
             ActiveCcMode::Bbr => {
-                let is_random_loss = samples >= ADAPTIVE_MIN_SAMPLES
+                let loss_qualifies = samples >= ADAPTIVE_MIN_SAMPLES
                     && raw_loss > ADAPTIVE_UPGRADE_LOSS_RATE
-                    && raw_loss <= ADAPTIVE_QOS_BACKOFF_LOSS_RATE
-                    && !self.rtt_bloated(1.35, 25);
+                    && raw_loss <= ADAPTIVE_QOS_BACKOFF_LOSS_RATE;
+                let heavy_congestion = self.rtt_bloated(1.80, 60);
+                let mild_jitter = self.rtt_bloated(1.50, 35);
 
-                if is_random_loss {
+                if loss_qualifies && !mild_jitter {
+                    self.upgrade_jitter_since = None;
                     let since = *self.upgrade_since.get_or_insert(now);
                     if now.saturating_duration_since(since) >= ADAPTIVE_UPGRADE_HOLD {
                         self.switch_mode(
@@ -738,15 +753,18 @@ impl AdaptiveController {
                             samples,
                         );
                     }
+                } else if loss_qualifies && !heavy_congestion {
+                    // Tolerate brief wireless/BBR ProbeBW RTT jitter without wiping upgrade progress.
+                    let jitter_since = *self.upgrade_jitter_since.get_or_insert(now);
+                    if now.saturating_duration_since(jitter_since) >= ADAPTIVE_UPGRADE_RESET_GRACE {
+                        self.upgrade_since = None;
+                    }
                 } else {
                     self.upgrade_since = None;
+                    self.upgrade_jitter_since = None;
                 }
             }
             ActiveCcMode::Brutal => {
-                if samples >= MIN_SAMPLE_PACKETS && raw_loss >= ADAPTIVE_RECOVER_LOSS_RATE {
-                    self.last_high_loss_at = Some(now);
-                }
-
                 let is_real_congestion = (samples >= MIN_SAMPLE_PACKETS
                     && raw_loss > ADAPTIVE_QOS_BACKOFF_LOSS_RATE)
                     || self.rtt_bloated(1.80, 60);
@@ -897,6 +915,7 @@ impl Controller for AdaptiveController {
             min_rtt_at: self.min_rtt_at,
             smoothed_rtt: self.smoothed_rtt,
             upgrade_since: self.upgrade_since,
+            upgrade_jitter_since: self.upgrade_jitter_since,
             congestion_since: self.congestion_since,
             recover_since: self.recover_since,
             last_high_loss_at: self.last_high_loss_at,
@@ -1178,5 +1197,33 @@ mod tests {
         assert_eq!(recorded[1].reason, CcSwitchReason::LinkClear);
         assert_eq!(recorded[2].reason, CcSwitchReason::RandomLoss);
         assert_eq!(recorded[3].reason, CcSwitchReason::Idle);
+    }
+
+    #[test]
+    fn adaptive_upgrades_promptly_on_moderate_loss_burst_with_brief_jitter() {
+        let (_cfg, handle) = AdaptiveConfig::new(6_250_000);
+        let t0 = Instant::now();
+        let mut ctrl = AdaptiveController::new(handle, t0, 1350);
+        let base_rtt = Duration::from_millis(100);
+
+        // ~90 packets over 1.6s with ~3.3% loss and one brief 200ms jitter spike -> upgrades to Brutal.
+        for i in 0..90u64 {
+            let now = t0 + Duration::from_millis(i * 18);
+            if i == 10 || i == 25 || i == 60 {
+                ctrl.on_congestion_event(now, now, false, 1350);
+            } else {
+                let rtt = if i == 45 {
+                    Duration::from_millis(200)
+                } else {
+                    base_rtt
+                };
+                ctrl.record_ack_for_test(now, 1350, rtt);
+            }
+        }
+        assert_eq!(
+            ctrl.active_mode(),
+            ActiveCcMode::Brutal,
+            "moderate 3.3% loss over 1.6s with brief jitter should auto-upgrade to Brutal"
+        );
     }
 }

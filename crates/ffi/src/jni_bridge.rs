@@ -5,9 +5,9 @@ use jni::objects::{JClass, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring};
 
 use crate::{
-    clear_logs, is_running, logs_json, probe_latency_ms, proxy_download_file, proxy_http_get,
-    set_adblock, set_route_mode, start_with_tun_fd, stats_json, stop_engine, switch_node,
-    update_rules_now, version,
+    clear_logs, is_running, logs_json, on_network_changed, probe_latency_ms, proxy_download_file,
+    proxy_http_get, set_adblock, set_route_mode, start_with_tun_fd, stats_json, stop_engine,
+    switch_node, update_rules_now, version,
 };
 
 fn into_jstring(env: &JNIEnv, s: &str) -> jstring {
@@ -209,4 +209,12 @@ pub extern "system" fn Java_com_windhop_android_WindhopCore_nativeVersion<'local
     _class: JClass<'local>,
 ) -> jstring {
     into_jstring(&env, version())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_windhop_android_WindhopCore_nativeOnNetworkChanged<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    on_network_changed();
 }

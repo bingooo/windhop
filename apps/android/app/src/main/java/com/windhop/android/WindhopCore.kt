@@ -57,6 +57,9 @@ object WindhopCore {
     @JvmStatic
     private external fun nativeVersion(): String
 
+    @JvmStatic
+    private external fun nativeOnNetworkChanged()
+
     /**
      * Starts the Rust core and transfers ownership of [tunFd] to `windhop-tun`.
      * Throws [IllegalStateException] if startup fails (Rust automatically closes [tunFd]).
@@ -135,4 +138,6 @@ object WindhopCore {
     }
 
     fun version(): String = nativeVersion()
+
+    fun onNetworkChanged() = nativeOnNetworkChanged()
 }

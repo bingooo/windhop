@@ -82,6 +82,12 @@ impl TcpFallbackTransport {
             .store(self.epoch.elapsed().as_secs(), Ordering::Relaxed);
     }
 
+    /// Discards any pre-warmed idle TCP TLS connections (e.g., after an OS network switch).
+    pub async fn clear_pool(&self) {
+        let mut pool = self.pool.lock().await;
+        pool.clear();
+    }
+
     pub fn start_pool_maintainer(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         this.touch_activity();

@@ -22,14 +22,16 @@ use bytes::Bytes;
 use windhop_engine::direct_bind;
 use windhop_engine::dns::DnsEngine;
 use windhop_engine::outbound::OutboundManager;
+use windhop_engine::quic_client::{QuicProxyUdpStream, consume_quic_server_header};
 use windhop_engine::router::RouteAction;
-use windhop_proto::TargetAddr;
+use windhop_engine::stats::StatsRegistry;
+use windhop_proto::{TargetAddr, UdpFrame};
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Checksum, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, State as TcpState};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, Ipv4Address};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{Notify, mpsc, watch};
@@ -604,11 +606,13 @@ async fn run_tun_loop(
 
     loop {
         let now = smol_now(start_time);
-        let poll_wait = iface
-            .poll_delay(now, &sockets)
-            .map(|d| Duration::from_micros(d.total_micros()))
-            .unwrap_or(Duration::from_millis(50))
-            .min(Duration::from_millis(50));
+        let poll_wait = match iface.poll_delay(now, &sockets) {
+            Some(d) => Duration::from_micros(d.total_micros()).min(Duration::from_secs(5)),
+            None if !udp_flows.is_empty() => Duration::from_secs(15),
+            None if !tcp_flows.is_empty() => Duration::from_secs(60),
+            // No active smoltcp timers or flows: sleep without periodic 50ms wakeups to save mobile battery.
+            None => Duration::from_secs(3600),
+        };
 
         tokio::select! {
             _ = shutdown_rx.changed() => {
@@ -821,31 +825,35 @@ fn handle_incoming_packet(
                         return;
                     }
 
-                    // General UDP forwarding via Router (Direct or Windhop QUIC Datagram)
+                    // General UDP forwarding via Router (Direct or Windhop QUIC Datagram / Stream)
                     let key = FlowKey { src, dst };
                     if let Some(flow) = udp_flows.get_mut(&key) {
-                        flow.last_active = StdInstant::now();
-                        let _ = flow.tx.try_send(udp_pkt.payload.to_vec());
-                    } else {
-                        let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
-                        let _ = tx.try_send(udp_pkt.payload.to_vec());
-                        if udp_flows.len() >= MAX_UDP_FLOWS {
+                        if !flow.tx.is_closed() {
+                            flow.last_active = StdInstant::now();
+                            let _ = flow.tx.try_send(udp_pkt.payload.to_vec());
                             vdev.recycle_rx_buf(pkt);
                             return;
                         }
-                        udp_flows.insert(
-                            key,
-                            ActiveUdpFlow {
-                                tx,
-                                last_active: StdInstant::now(),
-                            },
-                        );
-                        let outbound_clone = Arc::clone(outbound);
-                        let out_tx = udp_out_tx.clone();
-                        tokio::spawn(async move {
-                            run_udp_flow(src, dst, rx, outbound_clone, out_tx).await;
-                        });
+                        udp_flows.remove(&key);
                     }
+                    let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
+                    let _ = tx.try_send(udp_pkt.payload.to_vec());
+                    if udp_flows.len() >= MAX_UDP_FLOWS {
+                        vdev.recycle_rx_buf(pkt);
+                        return;
+                    }
+                    udp_flows.insert(
+                        key,
+                        ActiveUdpFlow {
+                            tx,
+                            last_active: StdInstant::now(),
+                        },
+                    );
+                    let outbound_clone = Arc::clone(outbound);
+                    let out_tx = udp_out_tx.clone();
+                    tokio::spawn(async move {
+                        run_udp_flow(src, dst, rx, outbound_clone, out_tx).await;
+                    });
                 }
             }
             vdev.recycle_rx_buf(pkt);
@@ -898,6 +906,7 @@ fn spawn_tcp_flow(
 
     // Bridge between tokio::io::duplex (`stack_half`) and non-blocking smoltcp channels
     let notify_read = Arc::clone(stack_notify);
+    let notify_write = Arc::clone(stack_notify);
     tokio::spawn(async move {
         let (mut s_read, mut s_write) = tokio::io::split(stack_half);
         let read_task = async move {
@@ -919,6 +928,7 @@ fn spawn_tcp_flow(
         };
         let write_task = async move {
             while let Some(chunk) = from_stack_rx.recv().await {
+                notify_write.notify_one();
                 if s_write.write_all(&chunk).await.is_err() {
                     break;
                 }
@@ -1016,6 +1026,79 @@ fn pump_tcp_flows(
     }
 }
 
+fn spawn_udp_stream_reply_task<R>(
+    mut recv: R,
+    expect_quic_header: bool,
+    src: SocketAddrV4,
+    dst: SocketAddrV4,
+    out_tx: mpsc::Sender<Vec<u8>>,
+    stats: Arc<StatsRegistry>,
+) -> JoinHandle<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        if expect_quic_header && consume_quic_server_header(&mut recv).await.is_err() {
+            return;
+        }
+        while let Ok(frame) = UdpFrame::read_from(&mut recv).await {
+            stats.add_rx(frame.payload.len() as u64);
+            let reply_src = match frame.target {
+                TargetAddr::Ipv4(ip, port) => SocketAddrV4::new(ip, port),
+                _ => dst,
+            };
+            if let Some(pkt) = build_ipv4_udp_packet(reply_src, src, &frame.payload) {
+                if out_tx.send(pkt).await.is_err() {
+                    break;
+                }
+            }
+        }
+    })
+}
+
+async fn relay_udp_stream_flow<R, W>(
+    recv: R,
+    mut write: W,
+    expect_quic_header: bool,
+    src: SocketAddrV4,
+    dst: SocketAddrV4,
+    rx: &mut mpsc::Receiver<Vec<u8>>,
+    udp_out_tx: mpsc::Sender<Vec<u8>>,
+    stats: Arc<StatsRegistry>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let target = TargetAddr::Ipv4(*dst.ip(), dst.port());
+    let mut recv_task = spawn_udp_stream_reply_task(
+        recv,
+        expect_quic_header,
+        src,
+        dst,
+        udp_out_tx,
+        stats.clone(),
+    );
+    loop {
+        tokio::select! {
+            _ = &mut recv_task => break,
+            msg = tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, rx.recv()) => {
+                match msg {
+                    Ok(Some(payload)) => {
+                        stats.add_tx(payload.len() as u64);
+                        let frame = UdpFrame::new(target.clone(), Bytes::from(payload));
+                        if frame.write_to(&mut write).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        }
+    }
+    let _ = write.shutdown().await;
+    recv_task.abort();
+}
+
 async fn run_udp_flow(
     src: SocketAddrV4,
     dst: SocketAddrV4,
@@ -1040,7 +1123,7 @@ async fn run_udp_flow(
             let recv_sock = Arc::clone(&sock);
             let out_tx = udp_out_tx.clone();
             let stats = outbound.stats.clone();
-            let recv_task = tokio::spawn(async move {
+            let mut recv_task = tokio::spawn(async move {
                 let mut rbuf = vec![0u8; 65535];
                 while let Ok(Ok((rn, rsrc))) =
                     tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, recv_sock.recv_from(&mut rbuf))
@@ -1057,11 +1140,21 @@ async fn run_udp_flow(
                 }
             });
 
-            while let Ok(Some(payload)) =
-                tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, rx.recv()).await
-            {
-                outbound.stats.add_tx(payload.len() as u64);
-                let _ = sock.send_to(&payload, SocketAddr::V4(dst)).await;
+            loop {
+                tokio::select! {
+                    _ = &mut recv_task => break,
+                    msg = tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, rx.recv()) => {
+                        match msg {
+                            Ok(Some(payload)) => {
+                                outbound.stats.add_tx(payload.len() as u64);
+                                if sock.send_to(&payload, SocketAddr::V4(dst)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) | Err(_) => break,
+                        }
+                    }
+                }
             }
             recv_task.abort();
         }
@@ -1069,34 +1162,119 @@ async fn run_udp_flow(
             let Ok(transport) = outbound.current_transport() else {
                 return;
             };
-            let Ok(Some(sess)) = transport.get_quic_session_for_udp().await else {
+            let Ok(quic_opt) = transport.get_quic_session_for_udp().await else {
                 return;
             };
+
+            let Some(sess) = quic_opt else {
+                // TCP TLS 1.3 fallback: forward UDP over reliable `Cmd=0x02` stream.
+                let Ok(tls) = transport.open_tcp_udp_stream(target.clone()).await else {
+                    return;
+                };
+                let (r, w) = tokio::io::split(tls);
+                relay_udp_stream_flow(
+                    r,
+                    w,
+                    false,
+                    src,
+                    dst,
+                    &mut rx,
+                    udp_out_tx,
+                    outbound.stats.clone(),
+                )
+                .await;
+                return;
+            };
+
+            // Use 0-RTT UDP-over-Stream (`Cmd=0x02`) immediately for port 443 (HTTP/3 / QUIC whose
+            // 1200B+ Initial/return packets exceed outer QUIC `max_datagram_size`).
+            if target.port() == 443 {
+                let Ok(QuicProxyUdpStream { send, recv }) =
+                    sess.open_udp_stream_0rtt(target.clone()).await
+                else {
+                    return;
+                };
+                relay_udp_stream_flow(
+                    recv,
+                    send,
+                    true,
+                    src,
+                    dst,
+                    &mut rx,
+                    udp_out_tx,
+                    outbound.stats.clone(),
+                )
+                .await;
+                return;
+            }
+
+            // General non-443 UDP: start on RFC 9221 Datagram and upgrade seamlessly to sticky
+            // 0-RTT `Cmd=0x02` stream if any packet exceeds outer QUIC `max_datagram_size`.
             let (sid, mut dgram_rx) = sess.register_udp_session().await;
-            let out_tx = udp_out_tx.clone();
-            let stats = outbound.stats.clone();
-            let recv_task = tokio::spawn(async move {
+            let out_tx_dgram = udp_out_tx.clone();
+            let stats_dgram = outbound.stats.clone();
+            let mut dgram_task = tokio::spawn(async move {
                 while let Some((src_t, data)) = dgram_rx.recv().await {
-                    stats.add_rx(data.len() as u64);
+                    stats_dgram.add_rx(data.len() as u64);
                     let reply_src = match src_t {
                         TargetAddr::Ipv4(ip, port) => SocketAddrV4::new(ip, port),
                         _ => dst,
                     };
                     if let Some(pkt) = build_ipv4_udp_packet(reply_src, src, &data) {
-                        if out_tx.send(pkt).await.is_err() {
+                        if out_tx_dgram.send(pkt).await.is_err() {
                             break;
                         }
                     }
                 }
             });
 
-            while let Ok(Some(payload)) =
-                tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, rx.recv()).await
-            {
-                outbound.stats.add_tx(payload.len() as u64);
-                let _ = sess.try_send_udp_datagram(sid, target.clone(), Bytes::from(payload));
+            loop {
+                tokio::select! {
+                    _ = &mut dgram_task => {
+                        sess.unregister_udp_session(sid).await;
+                        return;
+                    }
+                    msg = tokio::time::timeout(UDP_SESSION_IDLE_TIMEOUT, rx.recv()) => {
+                        let payload = match msg {
+                            Ok(Some(p)) => p,
+                            Ok(None) | Err(_) => break,
+                        };
+                        outbound.stats.add_tx(payload.len() as u64);
+                        match sess.try_send_udp_datagram(sid, target.clone(), Bytes::from(payload.clone())) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                // Packet exceeds outer QUIC `max_datagram_size`; upgrade to sticky stream.
+                                dgram_task.abort();
+                                sess.unregister_udp_session(sid).await;
+                                let Ok(QuicProxyUdpStream { mut send, recv }) =
+                                    sess.open_udp_stream_0rtt(target.clone()).await
+                                else {
+                                    return;
+                                };
+                                let frame = UdpFrame::new(target.clone(), Bytes::from(payload));
+                                if frame.write_to(&mut send).await.is_err() {
+                                    return;
+                                }
+                                relay_udp_stream_flow(
+                                    recv,
+                                    send,
+                                    true,
+                                    src,
+                                    dst,
+                                    &mut rx,
+                                    udp_out_tx,
+                                    outbound.stats.clone(),
+                                )
+                                .await;
+                                return;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
             }
-            recv_task.abort();
+
+            dgram_task.abort();
             sess.unregister_udp_session(sid).await;
         }
     }

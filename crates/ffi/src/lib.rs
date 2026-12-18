@@ -433,6 +433,25 @@ pub fn clear_logs() {
     }
 }
 
+/// Invalidates stale QUIC/TCP proxy sessions after an OS network switch (e.g. Wi-Fi <-> 5G)
+/// so new connections recover immediately instead of stalling on dead NAT/path state.
+pub fn on_network_changed() {
+    clear_probe_cache();
+    let handles = STATE.lock().ok().and_then(|guard| {
+        guard.as_ref().map(|r| {
+            (
+                r.runtime.handle().clone(),
+                r.outbound.current_transport().ok(),
+            )
+        })
+    });
+    if let Some((rt_handle, Some(transport))) = handles {
+        rt_handle.spawn(async move {
+            transport.notify_network_changed().await;
+        });
+    }
+}
+
 /// Downloads latest managed routing rules through the active Windhop tunnel and hot-reloads them.
 pub fn update_rules_now() -> Result<String> {
     let (rt_handle, cfg_lock, outbound) = {
@@ -557,6 +576,12 @@ pub unsafe extern "C" fn windhop_start(config_json: *const c_char) -> c_int {
             -1
         }
     }
+}
+
+/// Clears the in-memory connection log buffer (`windhop_clear_logs`).
+#[unsafe(no_mangle)]
+pub extern "C" fn windhop_on_network_changed() {
+    on_network_changed();
 }
 
 /// Stops the running Windhop engine.
@@ -726,6 +751,7 @@ mod tests {
         assert_eq!(parsed["route_mode"], "global");
         assert_eq!(logs_json(50), "[]");
 
+        windhop_on_network_changed();
         windhop_stop();
         assert_eq!(windhop_is_running(), 0);
 

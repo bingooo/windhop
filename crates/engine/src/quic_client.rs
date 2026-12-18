@@ -196,7 +196,7 @@ pub struct QuicProxyUdpStream {
     pub recv: quinn::RecvStream,
 }
 
-pub async fn consume_quic_server_header(recv: &mut quinn::RecvStream) -> Result<()> {
+pub async fn consume_quic_server_header<R: tokio::io::AsyncRead + Unpin>(recv: &mut R) -> Result<()> {
     let resp = QuicServerStreamHeader::read_from(recv)
         .await
         .context("failed to read server stream response header")?;
@@ -292,6 +292,15 @@ impl QuicTransport {
 
     pub async fn probe_connect(&self) -> Result<Arc<QuicSession>> {
         self.get_or_connect().await
+    }
+
+    /// Drops any cached QUIC session so the next connection dials cleanly over the new network.
+    pub async fn invalidate_session(&self) {
+        let mut guard = self.session.lock().await;
+        if let Some(existing) = guard.take() {
+            existing.conn.close(0u32.into(), b"network changed");
+            info!("invalidated cached QUIC session after network change");
+        }
     }
 
     async fn connect_fresh(&self) -> Result<QuicSession> {

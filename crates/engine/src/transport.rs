@@ -98,6 +98,34 @@ impl WindhopTransport {
         }
     }
 
+    /// Called on OS network changes (e.g. Wi-Fi <-> 5G) to drop stale sockets/sessions
+    /// and immediately attempt QUIC recovery if currently in Auto TCP fallback.
+    pub async fn notify_network_changed(self: &Arc<Self>) {
+        if let Some(ref quic) = self.quic {
+            quic.invalidate_session().await;
+        }
+        if let Some(ref tcp) = self.tcp {
+            tcp.clear_pool().await;
+        }
+        if self.mode == TransportMode::Auto && self.degraded_to_tcp.load(Ordering::Acquire) {
+            if let Some(ref quic) = self.quic {
+                if quic.probe_connect().await.is_ok() {
+                    self.degraded_to_tcp.store(false, Ordering::Release);
+                    if let Some(pool_task) = self.tcp_pool_task.lock().await.take() {
+                        pool_task.abort();
+                    }
+                    if let Some(rec_task) = self.recovery_task.lock().await.take() {
+                        rec_task.abort();
+                    }
+                    info!("QUIC v1 recovered after network change; switched Auto mode back to QUIC primary");
+                    if let Some(ref s) = self.stats {
+                        s.record_system_event("auto-transport", "tcp -> quic", "network_change_recovered");
+                    }
+                }
+            }
+        }
+    }
+
     pub fn active_channel(&self) -> ActiveChannel {
         match self.mode {
             TransportMode::Quic => ActiveChannel::Quic,

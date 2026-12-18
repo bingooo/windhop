@@ -6,6 +6,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
@@ -37,6 +41,36 @@ class WindhopVpnService : VpnService() {
     private var isScreenOn = true
     @Volatile
     private var running = false
+    @Volatile
+    private var activePhysicalNetHandle: Long? = null
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (!running) return
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val caps = cm.getNetworkCapabilities(network)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+
+            val newHandle = network.networkHandle
+            val prev = activePhysicalNetHandle
+            activePhysicalNetHandle = newHandle
+            if (prev != null && prev != newHandle) {
+                Log.i(TAG, "Physical network changed ($prev -> $newHandle); refreshing proxy transport")
+                WindhopCore.onNetworkChanged()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (!running) return
+            val lostHandle = network.networkHandle
+            if (activePhysicalNetHandle == lostHandle) {
+                Log.i(TAG, "Active physical network lost ($lostHandle); invalidating stale proxy session")
+                activePhysicalNetHandle = null
+                WindhopCore.onNetworkChanged()
+            }
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -120,6 +154,7 @@ class WindhopVpnService : VpnService() {
         } catch (_: Exception) {
         }
         tickerJob?.cancel()
+        unregisterNetworkCallback()
         stopCoreOnly()
         serviceScope.cancel()
         super.onDestroy()
@@ -214,6 +249,7 @@ class WindhopVpnService : VpnService() {
             Log.i(TAG, "Starting pure-Rust Windhop core v$ver with direct TUN fd=$rawFd...")
             WindhopCore.startWithTunFd(configJson, rawFd, TUN_MTU)
             running = true
+            registerNetworkCallback()
             WindhopController.onServiceStateChanged(connected = true, connecting = false)
             VpnNotificationManager.refreshNow(this)
             if (isScreenOn) {
@@ -253,8 +289,44 @@ class WindhopVpnService : VpnService() {
         }
     }
 
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val currentNet = cm.activeNetwork
+            val currentCaps = currentNet?.let { cm.getNetworkCapabilities(it) }
+            activePhysicalNetHandle = if (currentCaps != null &&
+                !currentCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                currentNet.networkHandle
+            } else {
+                null
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register network callback: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+        networkCallbackRegistered = false
+        activePhysicalNetHandle = null
+    }
+
     private fun stopCoreOnly() {
         running = false
+        unregisterNetworkCallback()
         tickerJob?.cancel()
         tickerJob = null
         try {
