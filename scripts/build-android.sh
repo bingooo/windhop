@@ -35,12 +35,12 @@ echo "==> Building Android FFI libwindhop_ffi.so (arm64-v8a) ..."
 
 if [[ -d "${ROOT_DIR}/crates/tsnet-go" ]]; then
   if command -v go >/dev/null 2>&1; then
-    echo "==> Building Android Tailscale helper libwindhop_tsnet.so (arm64-v8a, standalone PIE) ..."
+    echo "==> Building Android Tailscale helper libwindhop_tsnet.so (arm64-v8a, static ELF) ..."
     mkdir -p "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a"
     (
       cd "${ROOT_DIR}/crates/tsnet-go" && \
       GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-      go build -buildmode=pie -trimpath -ldflags="-s -w" \
+      go build -trimpath -ldflags="-s -w" \
         -o "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a/libwindhop_tsnet.so" .
     )
   else
