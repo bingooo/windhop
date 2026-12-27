@@ -234,12 +234,10 @@ class SettingsFragment : Fragment() {
         raw.lineSequence().map { it.trim() }.count { it.isNotEmpty() && !it.startsWith("#") }
 
     private fun formatTailscaleSummary(s: AppSettings, vpnConnected: Boolean): String {
-        if (!s.tailscaleEnabled) return "未启用 · 支持自定义 Control URL 与 Auth Key"
+        if (!s.tailscaleEnabled) return "未启用 · 支持 Headscale 与远端内网自动分流"
         if (!WindhopTailscale.isAvailable(requireContext())) return "当前安装包未内置 Tailscale 模块"
-        val subnetCount = countRuleLines(s.tailscaleSubnets)
-        val subnetPart = if (subnetCount > 0) " · $subnetCount 个远端网段" else ""
-        if (!vpnConnected) return "已启用$subnetPart · 连接 VPN 后自动组网"
-        return "已启用$subnetPart · 点击查看组网状态"
+        if (!vpnConnected) return "已启用 · 连接 VPN 后自动组网并发现子网"
+        return "已启用 · 自动发现子网 · 点击查看状态"
     }
 
     private fun showTailscaleDialog() {
@@ -306,26 +304,28 @@ class SettingsFragment : Fragment() {
         }
 
         val lblKey = TextView(ctx).apply {
-            text = "预认证密钥 Auth Key（已保存凭证后可留空）"
+            text = "预认证密钥 Auth Key（首次注册后可留空）"
             textSize = 12f
             setPadding(0, pad / 2, 0, 0)
         }
         val etKey = EditText(ctx).apply {
             setText(s.tailscaleAuthKey)
             hint = "tskey-auth-... 或 Headscale PreAuthKey"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
         }
 
         val lblSubnets = TextView(ctx).apply {
-            text = "远端局域网网段 CIDR（每行一个，本地 Wi-Fi 网段会自动避让）"
+            text = "额外远端网段 CIDR（可选，留空自动发现，本地 Wi-Fi 自动避让）"
             textSize = 12f
             setPadding(0, pad / 2, 0, 0)
         }
         val etSubnets = EditText(ctx).apply {
             setText(s.tailscaleSubnets)
-            hint = "例如：\n192.168.101.0/24"
-            minLines = 2
-            maxLines = 4
+            hint = "通常留空即可；需要补充时每行填一个 CIDR"
+            minLines = 1
+            maxLines = 3
             isSingleLine = false
         }
 

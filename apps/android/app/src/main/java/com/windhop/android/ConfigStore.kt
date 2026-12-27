@@ -121,6 +121,7 @@ class ConfigStore(private val context: Context) {
     fun buildEngineConfigJson(
         cfg: WindhopConfig = cached,
         tailscaleSocks5: String? = null,
+        tailscaleToken: String? = null,
         tailscaleCidrs: List<String> = emptyList()
     ): String? {
         val node = cfg.activeNode() ?: return null
@@ -157,6 +158,9 @@ class ConfigStore(private val context: Context) {
             put("proxy_cidrs", proxyCidrs)
             if (!tailscaleSocks5.isNullOrBlank() && tailscaleCidrs.isNotEmpty()) {
                 put("tailscale_socks5", tailscaleSocks5)
+                if (!tailscaleToken.isNullOrBlank()) {
+                    put("tailscale_token", tailscaleToken)
+                }
                 put("tailscale_cidrs", JSONArray(tailscaleCidrs))
             }
         }

@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -38,12 +38,13 @@ type statusSnapshot struct {
 }
 
 type activeInstance struct {
-	srv       *tsnet.Server
-	ln        net.Listener
-	socksAddr string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	readyCh   chan struct{}
+	srv        *tsnet.Server
+	ln         net.Listener
+	socksAddr  string
+	socksToken string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	readyCh    chan struct{}
 
 	errMu   sync.RWMutex
 	lastErr string
@@ -184,7 +185,7 @@ func updateInterfacesFromJSON(raw string) error {
 
 // startTailscale starts an embedded userspace tsnet node and a local loopback SOCKS5 TCP proxy.
 // Returns the local SOCKS5 address (`127.0.0.1:<port>`) immediately while tsnet connects in the background.
-func startTailscale(controlURL, authKey, hostname, stateDir string) (string, error) {
+func startTailscale(controlURL, authKey, hostname, stateDir, socksToken string) (string, error) {
 	stopTailscale()
 
 	if stateDir != "" {
@@ -219,24 +220,21 @@ func startTailscale(controlURL, authKey, hostname, stateDir string) (string, err
 				strings.Contains(low, "control") ||
 				strings.Contains(low, "state") ||
 				strings.Contains(low, "x509") ||
-				strings.Contains(low, "dns") ||
 				strings.Contains(low, "route") ||
-				strings.Contains(low, "magicsock") ||
-				strings.Contains(low, "derp") ||
-				strings.Contains(low, "handshake") ||
-				strings.Contains(low, "wg:") {
+				strings.Contains(low, "socks5") {
 				fmt.Fprintf(os.Stderr, "[tsnet] %s\n", strings.TrimSpace(msg))
 			}
 		},
 	}
 
 	inst := &activeInstance{
-		srv:       srv,
-		ln:        ln,
-		socksAddr: ln.Addr().String(),
-		ctx:       ctx,
-		cancel:    cancel,
-		readyCh:   make(chan struct{}),
+		srv:        srv,
+		ln:         ln,
+		socksAddr:  ln.Addr().String(),
+		socksToken: socksToken,
+		ctx:        ctx,
+		cancel:     cancel,
+		readyCh:    make(chan struct{}),
 	}
 
 	instMu.Lock()
@@ -388,8 +386,51 @@ func handleSocks5Conn(inst *activeInstance, client net.Conn) {
 	if _, err := io.ReadFull(client, methods); err != nil {
 		return
 	}
-	if _, err := client.Write([]byte{0x05, 0x00}); err != nil {
-		return
+	if inst.socksToken != "" {
+		hasUserPass := false
+		for _, m := range methods {
+			if m == 0x02 {
+				hasUserPass = true
+				break
+			}
+		}
+		if !hasUserPass {
+			_, _ = client.Write([]byte{0x05, 0xFF})
+			return
+		}
+		if _, err := client.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		// RFC 1929 Username/Password authentication
+		var verUlen [2]byte
+		if _, err := io.ReadFull(client, verUlen[:]); err != nil || verUlen[0] != 0x01 {
+			return
+		}
+		uname := make([]byte, int(verUlen[1]))
+		if _, err := io.ReadFull(client, uname); err != nil {
+			return
+		}
+		var plen [1]byte
+		if _, err := io.ReadFull(client, plen[:]); err != nil {
+			return
+		}
+		pass := make([]byte, int(plen[0]))
+		if _, err := io.ReadFull(client, pass); err != nil {
+			return
+		}
+		userOK := subtle.ConstantTimeCompare(uname, []byte("windhop")) == 1
+		passOK := subtle.ConstantTimeCompare(pass, []byte(inst.socksToken)) == 1
+		if !userOK || !passOK {
+			_, _ = client.Write([]byte{0x01, 0x01})
+			return
+		}
+		if _, err := client.Write([]byte{0x01, 0x00}); err != nil {
+			return
+		}
+	} else {
+		if _, err := client.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
 	}
 
 	// 2. Request: VER(1) CMD(1) RSV(1) ATYP(1) DST.ADDR DST.PORT(2)
@@ -480,11 +521,4 @@ func handleSocks5Conn(inst *activeInstance, client net.Conn) {
 		}
 	}()
 	wg.Wait()
-}
-
-func errString(err error) string {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return ""
-	}
-	return err.Error()
 }

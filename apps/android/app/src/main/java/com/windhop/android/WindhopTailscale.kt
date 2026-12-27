@@ -20,9 +20,15 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URL
+import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+data class TailscaleStartResult(
+    val socksAddr: String,
+    val sessionToken: String
+)
 
 data class TailscaleStatus(
     val running: Boolean = false,
@@ -53,9 +59,21 @@ object WindhopTailscale {
     @Volatile
     private var ctlAddr: String? = null
     @Volatile
+    private var sessionToken: String? = null
+    @Volatile
     private var protectServer: LocalServerSocket? = null
     @Volatile
     private var lastStartError: String = ""
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            sb.append(String.format("%02x", b.toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
 
     private fun binaryFile(context: Context): File =
         File(context.applicationInfo.nativeLibraryDir, BINARY_NAME)
@@ -92,7 +110,7 @@ object WindhopTailscale {
         controlUrl: String,
         authKey: String,
         hostname: String
-    ): Result<String> {
+    ): Result<TailscaleStartResult> {
         val context: Context = vpnService
         val bin = binaryFile(context)
         if (!bin.exists()) {
@@ -105,6 +123,7 @@ object WindhopTailscale {
         val ifacesJson = collectPhysicalInterfacesJson()
         val dnsServers = collectPhysicalDnsServers(context)
         val protectSockName = startProtectServer(vpnService)
+        val token = generateSessionToken()
 
         val cmd = listOf(
             bin.absolutePath,
@@ -121,6 +140,7 @@ object WindhopTailscale {
                 environment()["WINDHOP_TS_AUTH_KEY"] = authKey.trim()
                 environment()["WINDHOP_TS_IFACES"] = ifacesJson
                 environment()["WINDHOP_TS_DNS"] = dnsServers
+                environment()["WINDHOP_TS_TOKEN"] = token
                 if (protectSockName != null) {
                     environment()["WINDHOP_TS_PROTECT_SOCK"] = protectSockName
                 }
@@ -183,9 +203,10 @@ object WindhopTailscale {
                 synchronized(lock) {
                     process = proc
                     ctlAddr = ctl
+                    sessionToken = token
                     lastStartError = ""
                 }
-                Result.success(socks)
+                Result.success(TailscaleStartResult(socksAddr = socks, sessionToken = token))
             }
         } catch (e: Exception) {
             lastStartError = e.message ?: "启动失败"
@@ -197,17 +218,20 @@ object WindhopTailscale {
     fun stop() {
         val oldProc: Process?
         val oldCtl: String?
+        val oldToken: String?
         val oldProtect: LocalServerSocket?
         synchronized(lock) {
             oldProc = process
             oldCtl = ctlAddr
+            oldToken = sessionToken
             oldProtect = protectServer
             process = null
             ctlAddr = null
+            sessionToken = null
             protectServer = null
         }
         if (oldCtl != null) {
-            postCtl(oldCtl, "/stop", "")
+            postCtl(oldCtl, oldToken, "/stop", "")
         }
         try {
             oldProtect?.close()
@@ -230,6 +254,7 @@ object WindhopTailscale {
 
     fun status(): TailscaleStatus {
         val ctl = ctlAddr
+        val token = sessionToken
         val proc = process
         if (ctl == null || proc == null || !proc.isAlive) {
             return TailscaleStatus(lastError = lastStartError)
@@ -239,6 +264,9 @@ object WindhopTailscale {
                 requestMethod = "GET"
                 connectTimeout = 1000
                 readTimeout = 1500
+                if (!token.isNullOrEmpty()) {
+                    setRequestProperty("X-Windhop-Token", token)
+                }
             }
             val raw = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
@@ -328,10 +356,11 @@ object WindhopTailscale {
 
     fun onNetworkChanged() {
         val ctl = ctlAddr ?: return
+        val token = sessionToken
         val ifacesJson = collectPhysicalInterfacesJson()
         Thread({
-            postCtl(ctl, "/interfaces", ifacesJson)
-            postCtl(ctl, "/network-changed", "")
+            postCtl(ctl, token, "/interfaces", ifacesJson)
+            postCtl(ctl, token, "/network-changed", "")
         }, "windhop-tsnet-net").apply {
             isDaemon = true
             start()
@@ -436,13 +465,16 @@ object WindhopTailscale {
         return fallback
     }
 
-    private fun postCtl(ctl: String, path: String, body: String) {
+    private fun postCtl(ctl: String, token: String?, path: String, body: String) {
         try {
             val conn = (URL("http://$ctl$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 1000
                 readTimeout = 1500
                 doOutput = true
+                if (!token.isNullOrEmpty()) {
+                    setRequestProperty("X-Windhop-Token", token)
+                }
             }
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             conn.responseCode

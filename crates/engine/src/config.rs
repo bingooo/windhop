@@ -140,6 +140,10 @@ pub struct RoutingConfig {
     #[serde(default)]
     pub tailscale_socks5: Option<String>,
 
+    /// Optional per-session RFC 1929 password token for authenticating with the local Tailscale SOCKS5.
+    #[serde(default)]
+    pub tailscale_token: Option<String>,
+
     /// IP CIDRs routed into Tailscale (e.g. `100.64.0.0/10` and remote subnet router CIDRs).
     #[serde(default)]
     pub tailscale_cidrs: Vec<String>,
@@ -200,6 +204,7 @@ impl Default for RoutingConfig {
             proxy_cidrs: Vec::new(),
             reject_cidrs: Vec::new(),
             tailscale_socks5: None,
+            tailscale_token: None,
             tailscale_cidrs: Vec::new(),
             direct_domain_files: Vec::new(),
             proxy_domain_files: Vec::new(),

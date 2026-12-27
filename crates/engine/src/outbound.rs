@@ -181,7 +181,9 @@ impl OutboundManager {
                     .router
                     .tailscale_socks5()
                     .ok_or_else(|| anyhow!("Tailscale SOCKS5 endpoint is not configured"))?;
-                let mut remote = dial_socks5_tcp(&socks_addr, &target).await?;
+                let socks_token = self.router.tailscale_token();
+                let mut remote =
+                    dial_socks5_tcp(&socks_addr, socks_token.as_deref(), &target).await?;
                 let (mut c_r, mut c_w) = tokio::io::split(client);
                 let (mut r_r, mut r_w) = remote.split();
                 let stats_up = self.stats.clone();
@@ -273,7 +275,11 @@ impl OutboundManager {
     }
 }
 
-async fn dial_socks5_tcp(socks_addr: &str, target: &TargetAddr) -> Result<TcpStream> {
+async fn dial_socks5_tcp(
+    socks_addr: &str,
+    auth_token: Option<&str>,
+    target: &TargetAddr,
+) -> Result<TcpStream> {
     let sa: SocketAddr = socks_addr
         .parse()
         .map_err(|e| anyhow!("invalid Tailscale SOCKS5 address '{socks_addr}': {e}"))?;
@@ -282,14 +288,48 @@ async fn dial_socks5_tcp(socks_addr: &str, target: &TargetAddr) -> Result<TcpStr
         .map_err(|_| anyhow!("connect to local Tailscale SOCKS5 {sa} timed out"))??;
     let _ = stream.set_nodelay(true);
 
-    // RFC 1928 no-auth greeting: VER=5, NMETHODS=1, METHOD=0x00
-    stream.write_all(&[0x05, 0x01, 0x00]).await?;
-    let mut greet_resp = [0u8; 2];
-    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut greet_resp))
-        .await
-        .map_err(|_| anyhow!("Tailscale SOCKS5 greeting timed out"))??;
-    if greet_resp != [0x05, 0x00] {
-        anyhow::bail!("Tailscale SOCKS5 greeting rejected: {greet_resp:?}");
+    if let Some(token) = auth_token.filter(|t| !t.is_empty()) {
+        // RFC 1928 greeting offering Username/Password auth (METHOD=0x02)
+        stream.write_all(&[0x05, 0x01, 0x02]).await?;
+        let mut greet_resp = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut greet_resp))
+            .await
+            .map_err(|_| anyhow!("Tailscale SOCKS5 greeting timed out"))??;
+        if greet_resp != [0x05, 0x02] {
+            anyhow::bail!("Tailscale SOCKS5 auth method rejected: {greet_resp:?}");
+        }
+
+        // RFC 1929 subnegotiation: VER=1, ULEN, UNAME("windhop"), PLEN, PASSWD(token)
+        const USER: &[u8] = b"windhop";
+        let pass = token.as_bytes();
+        if pass.len() > 255 {
+            anyhow::bail!("Tailscale SOCKS5 token too long");
+        }
+        let mut auth_req = Vec::with_capacity(3 + USER.len() + pass.len());
+        auth_req.push(0x01);
+        auth_req.push(USER.len() as u8);
+        auth_req.extend_from_slice(USER);
+        auth_req.push(pass.len() as u8);
+        auth_req.extend_from_slice(pass);
+        stream.write_all(&auth_req).await?;
+
+        let mut auth_resp = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut auth_resp))
+            .await
+            .map_err(|_| anyhow!("Tailscale SOCKS5 auth timed out"))??;
+        if auth_resp != [0x01, 0x00] {
+            anyhow::bail!("Tailscale SOCKS5 authentication failed: {auth_resp:?}");
+        }
+    } else {
+        // RFC 1928 no-auth greeting: VER=5, NMETHODS=1, METHOD=0x00
+        stream.write_all(&[0x05, 0x01, 0x00]).await?;
+        let mut greet_resp = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut greet_resp))
+            .await
+            .map_err(|_| anyhow!("Tailscale SOCKS5 greeting timed out"))??;
+        if greet_resp != [0x05, 0x00] {
+            anyhow::bail!("Tailscale SOCKS5 greeting rejected: {greet_resp:?}");
+        }
     }
 
     // RFC 1928 CONNECT request

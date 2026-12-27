@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -33,7 +33,6 @@ func setupAndroidResolver(rawDNS string) {
 	}
 	// Reliable public DNS fallbacks when Android LinkProperties DNS is empty.
 	servers = append(servers, "223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53")
-	primary := servers[0]
 
 	newProtectedDialer := func(srv string) func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -53,18 +52,9 @@ func setupAndroidResolver(rawDNS string) {
 		}
 	}
 
-	// On GOOS=android with CGO_ENABLED=1, Go's default resolver uses Bionic getaddrinfo
-	// (Android dnsproxyd). Only override net.DefaultResolver when running as GOOS=linux.
-	if runtime.GOOS != "android" {
-		net.DefaultResolver.PreferGo = true
-		net.DefaultResolver.Dial = newProtectedDialer(primary)
-	}
-
 	// Wire Tailscale's global dnscache fallback across physical DNS servers using protected sockets.
+	// On GOOS=android with CGO_ENABLED=1, primary resolution natively uses Bionic getaddrinfo (dnsproxyd).
 	cache := dnscache.Get()
-	if runtime.GOOS != "android" {
-		cache.Forward = net.DefaultResolver
-	}
 	cache.LookupIPFallback = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		var lastErr error
 		for _, srv := range servers {
@@ -89,7 +79,6 @@ type readyPayload struct {
 
 func main() {
 	controlURL := flag.String("control-url", "", "Tailscale / Headscale control server URL")
-	authKeyFlag := flag.String("auth-key", "", "Pre-auth key (prefer WINDHOP_TS_AUTH_KEY env)")
 	hostname := flag.String("hostname", "windhop-android", "Tailscale node hostname")
 	stateDir := flag.String("state-dir", "", "Persistent tsnet state directory")
 	androidIfaces := flag.Bool("android-ifaces", false, "Use Android Kotlin-pushed interfaces instead of netlink")
@@ -104,12 +93,10 @@ func main() {
 		registerAndroidInterfaceGetter()
 	}
 
-	authKey := *authKeyFlag
-	if authKey == "" {
-		authKey = os.Getenv("WINDHOP_TS_AUTH_KEY")
-	}
+	authKey := strings.TrimSpace(os.Getenv("WINDHOP_TS_AUTH_KEY"))
+	sessionToken := strings.TrimSpace(os.Getenv("WINDHOP_TS_TOKEN"))
 
-	socksAddr, err := startTailscale(*controlURL, authKey, *hostname, *stateDir)
+	socksAddr, err := startTailscale(*controlURL, authKey, *hostname, *stateDir, sessionToken)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERR %v\n", err)
 		os.Exit(1)
@@ -124,27 +111,39 @@ func main() {
 
 	stopCh := make(chan struct{})
 	mux := http.NewServeMux()
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+	withAuth := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if sessionToken != "" {
+				got := r.Header.Get("X-Windhop-Token")
+				if subtle.ConstantTimeCompare([]byte(got), []byte(sessionToken)) != 1 {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("/status", withAuth(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, tailscaleStatusJSON())
-	})
-	mux.HandleFunc("/interfaces", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/interfaces", withAuth(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 256*1024))
 		_ = updateInterfacesFromJSON(string(body))
 		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/network-changed", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/network-changed", withAuth(func(w http.ResponseWriter, r *http.Request) {
 		onNetworkChanged()
 		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/stop", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/stop", withAuth(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		select {
 		case <-stopCh:
 		default:
 			close(stopCh)
 		}
-	})
+	}))
 
 	httpSrv := &http.Server{Handler: mux}
 	go func() {

@@ -37,12 +37,17 @@ class WindhopVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickerJob: Job? = null
+    private var routeRebuildJob: Job? = null
     @Volatile
     private var isScreenOn = true
     @Volatile
     private var running = false
     @Volatile
     private var activePhysicalNetHandle: Long? = null
+    @Volatile
+    private var knownTailscaleSubnets: List<String> = emptyList()
+    @Volatile
+    private var activeTailscaleCidrs: Set<String> = emptySet()
     private var networkCallbackRegistered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -59,6 +64,7 @@ class WindhopVpnService : VpnService() {
                 Log.i(TAG, "Physical network changed ($prev -> $newHandle); refreshing proxy transport")
                 WindhopCore.onNetworkChanged()
                 WindhopTailscale.onNetworkChanged()
+                scheduleTailscaleRouteRecheck()
             }
         }
 
@@ -70,6 +76,31 @@ class WindhopVpnService : VpnService() {
                 activePhysicalNetHandle = null
                 WindhopCore.onNetworkChanged()
                 WindhopTailscale.onNetworkChanged()
+                scheduleTailscaleRouteRecheck()
+            }
+        }
+    }
+
+    /**
+     * Re-evaluates Tailscale remote subnet overlap with the new physical LAN after Wi-Fi <-> 5G
+     * transitions. Only rebuilds the TUN if the effective non-overlapping CIDR set actually changed
+     * (e.g., leaving home `192.168.17.0/24` Wi-Fi onto 5G so home LAN becomes reachable via Tailscale).
+     */
+    private fun scheduleTailscaleRouteRecheck() {
+        val known = knownTailscaleSubnets
+        if (known.isEmpty() || !running) return
+        routeRebuildJob?.cancel()
+        routeRebuildJob = serviceScope.launch {
+            delay(900)
+            if (!running) return@launch
+            val expected = LinkedHashSet<String>().apply {
+                add("100.64.0.0/10")
+                addAll(WindhopTailscale.filterNonOverlappingSubnets(known))
+            }
+            if (expected != activeTailscaleCidrs) {
+                Log.i(TAG, "Physical LAN changed; updating Tailscale TUN routes $activeTailscaleCidrs -> $expected")
+                stopCoreOnly()
+                startCoreAndTun()
             }
         }
     }
@@ -180,10 +211,14 @@ class WindhopVpnService : VpnService() {
         val cfg = store.current()
         val settings = cfg.settings
 
+        WindhopController.onServiceStateChanged(connected = false, connecting = true)
+
         // Optionally start embedded userspace Tailscale (`tsnet`) first to obtain its local
         // loopback SOCKS5 address while connecting asynchronously in the background.
         var tailscaleSocks5: String? = null
+        var tailscaleToken: String? = null
         val tailscaleCidrs = mutableListOf<String>()
+        var combinedSubnets: List<String> = emptyList()
         if (settings.tailscaleEnabled && WindhopTailscale.isAvailable(this)) {
             val canStartTs = settings.tailscaleAuthKey.isNotBlank() ||
                 WindhopTailscale.hasSavedState(this)
@@ -194,8 +229,9 @@ class WindhopVpnService : VpnService() {
                     authKey = settings.tailscaleAuthKey,
                     hostname = settings.tailscaleHostname
                 )
-                tsRes.onSuccess { socksAddr ->
-                    tailscaleSocks5 = socksAddr
+                tsRes.onSuccess { started ->
+                    tailscaleSocks5 = started.socksAddr
+                    tailscaleToken = started.sessionToken
                     tailscaleCidrs.add("100.64.0.0/10")
                     val manualSubnets = settings.tailscaleSubnets
                         .lineSequence()
@@ -203,12 +239,12 @@ class WindhopVpnService : VpnService() {
                         .filter { it.isNotEmpty() && !it.startsWith("#") }
                         .toList()
                     val discoveredSubnets = WindhopTailscale.awaitDiscoveredSubnets(this)
-                    val combinedSubnets = LinkedHashSet<String>().apply {
+                    combinedSubnets = LinkedHashSet<String>().apply {
                         addAll(manualSubnets)
                         addAll(discoveredSubnets)
                     }.toList()
                     tailscaleCidrs.addAll(WindhopTailscale.filterNonOverlappingSubnets(combinedSubnets))
-                    Log.i(TAG, "Embedded Tailscale started on $socksAddr with routes=$tailscaleCidrs (discovered=$discoveredSubnets)")
+                    Log.i(TAG, "Embedded Tailscale started on ${started.socksAddr} with routes=$tailscaleCidrs (discovered=$discoveredSubnets)")
                 }.onFailure { err ->
                     Log.w(TAG, "Embedded Tailscale failed to start: ${err.message}")
                 }
@@ -216,8 +252,10 @@ class WindhopVpnService : VpnService() {
                 Log.w(TAG, "Tailscale enabled but no auth key or saved state present; skipping")
             }
         }
+        knownTailscaleSubnets = combinedSubnets
+        activeTailscaleCidrs = tailscaleCidrs.toSet()
 
-        val configJson = store.buildEngineConfigJson(cfg, tailscaleSocks5, tailscaleCidrs)
+        val configJson = store.buildEngineConfigJson(cfg, tailscaleSocks5, tailscaleToken, tailscaleCidrs)
         if (configJson == null) {
             Log.w(TAG, "No valid active node configured; aborting VPN start")
             WindhopTailscale.stop()
@@ -225,8 +263,6 @@ class WindhopVpnService : VpnService() {
             stopVpn()
             return
         }
-
-        WindhopController.onServiceStateChanged(connected = false, connecting = true)
 
         val builder = Builder()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -374,6 +410,10 @@ class WindhopVpnService : VpnService() {
 
     private fun stopCoreOnly() {
         running = false
+        routeRebuildJob?.cancel()
+        routeRebuildJob = null
+        knownTailscaleSubnets = emptyList()
+        activeTailscaleCidrs = emptySet()
         unregisterNetworkCallback()
         tickerJob?.cancel()
         tickerJob = null

@@ -92,6 +92,7 @@ struct RuleTables {
     cn_ips: IpRadixSet,
     proxy_ips: IpRadixSet,
     tailscale_socks5: Option<String>,
+    tailscale_token: Option<String>,
     tailscale_ips: IpRadixSet,
     adblock_enabled: bool,
     external_domains_loaded: bool,
@@ -186,6 +187,14 @@ impl Router {
             .and_then(|t| t.tailscale_socks5.clone())
     }
 
+    /// Returns the optional per-session SOCKS5 auth token for embedded Tailscale.
+    pub fn tailscale_token(&self) -> Option<String> {
+        self.tables
+            .read()
+            .ok()
+            .and_then(|t| t.tailscale_token.clone())
+    }
+
     /// Returns true if `ip` should be routed directly into the embedded Tailscale mesh.
     pub fn is_tailscale_ip(&self, ip: IpAddr) -> bool {
         let Ok(t) = self.tables.read() else {
@@ -194,7 +203,7 @@ impl Router {
         if t.tailscale_socks5.is_none() || t.tailscale_ips.is_empty() {
             return false;
         }
-        if !t.allow_proxy_private && t.server_ips.contains(&ip) {
+        if t.server_ips.contains(&ip) {
             return false;
         }
         t.tailscale_ips.contains(ip)
@@ -392,6 +401,12 @@ fn compile_tables(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let tailscale_token = cfg
+        .tailscale_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     if tailscale_socks5.is_some() {
         for c in &cfg.tailscale_cidrs {
             tailscale_ips.insert_cidr(c);
@@ -517,6 +532,7 @@ fn compile_tables(
         cn_ips,
         proxy_ips,
         tailscale_socks5,
+        tailscale_token,
         tailscale_ips,
         adblock_enabled: cfg.enable_adblock,
         external_domains_loaded,
