@@ -220,7 +220,11 @@ func startTailscale(controlURL, authKey, hostname, stateDir string) (string, err
 				strings.Contains(low, "state") ||
 				strings.Contains(low, "x509") ||
 				strings.Contains(low, "dns") ||
-				strings.Contains(low, "route") {
+				strings.Contains(low, "route") ||
+				strings.Contains(low, "magicsock") ||
+				strings.Contains(low, "derp") ||
+				strings.Contains(low, "handshake") ||
+				strings.Contains(low, "wg:") {
 				fmt.Fprintf(os.Stderr, "[tsnet] %s\n", strings.TrimSpace(msg))
 			}
 		},
@@ -373,7 +377,7 @@ func serveSocks5Loop(inst *activeInstance) {
 
 func handleSocks5Conn(inst *activeInstance, client net.Conn) {
 	defer client.Close()
-	_ = client.SetDeadline(time.Now().Add(15 * time.Second))
+	_ = client.SetDeadline(time.Now().Add(25 * time.Second))
 
 	// 1. RFC 1928 Greeting: VER(1) NMETHODS(1) METHODS(N)
 	var hdr [2]byte
@@ -447,6 +451,7 @@ func handleSocks5Conn(inst *activeInstance, client net.Conn) {
 	remote, err := inst.srv.Dial(dialCtx, "tcp", target)
 	dialCancel()
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "[tsnet] socks5 dial %s failed: %v\n", target, err)
 		_, _ = client.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
