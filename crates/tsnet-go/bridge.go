@@ -208,7 +208,22 @@ func startTailscale(controlURL, authKey, hostname, stateDir string) (string, err
 		Dir:        stateDir,
 		ControlURL: strings.TrimSpace(controlURL),
 		AuthKey:    strings.TrimSpace(authKey),
-		Logf:       func(format string, args ...any) {},
+		Logf: func(format string, args ...any) {
+			msg := fmt.Sprintf(format, args...)
+			// Forward important lifecycle/control/auth/error lines to Android logcat while staying quiet on noise.
+			low := strings.ToLower(msg)
+			if strings.Contains(low, "err") ||
+				strings.Contains(low, "fail") ||
+				strings.Contains(low, "auth") ||
+				strings.Contains(low, "login") ||
+				strings.Contains(low, "control") ||
+				strings.Contains(low, "state") ||
+				strings.Contains(low, "x509") ||
+				strings.Contains(low, "dns") ||
+				strings.Contains(low, "route") {
+				fmt.Fprintf(os.Stderr, "[tsnet] %s\n", strings.TrimSpace(msg))
+			}
+		},
 	}
 
 	inst := &activeInstance{

@@ -10,9 +10,42 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
+
+func setupAndroidResolver(rawDNS string) {
+	var servers []string
+	for _, item := range strings.Split(rawDNS, ",") {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			s = net.JoinHostPort(s, "53")
+		}
+		servers = append(servers, s)
+	}
+	// Reliable fallbacks when Android LinkProperties DNS is unavailable or unreachable.
+	servers = append(servers, "223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53")
+
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 3 * time.Second}
+			var lastErr error
+			for _, srv := range servers {
+				conn, err := d.DialContext(ctx, network, srv)
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
 
 type readyPayload struct {
 	SocksAddr string `json:"socks_addr"`
@@ -28,6 +61,7 @@ func main() {
 	flag.Parse()
 
 	if *androidIfaces {
+		setupAndroidResolver(os.Getenv("WINDHOP_TS_DNS"))
 		if initIfaces := os.Getenv("WINDHOP_TS_IFACES"); initIfaces != "" {
 			_ = updateInterfacesFromJSON(initIfaces)
 		}

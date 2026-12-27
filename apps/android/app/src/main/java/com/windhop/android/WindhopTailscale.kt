@@ -1,6 +1,8 @@
 package com.windhop.android
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import org.json.JSONArray
@@ -92,6 +94,7 @@ object WindhopTailscale {
         val dir = stateDir(context).apply { mkdirs() }
         val host = hostname.trim().ifEmpty { defaultHostname() }
         val ifacesJson = collectPhysicalInterfacesJson()
+        val dnsServers = collectPhysicalDnsServers(context)
 
         val cmd = listOf(
             bin.absolutePath,
@@ -107,6 +110,8 @@ object WindhopTailscale {
                 redirectErrorStream(true)
                 environment()["WINDHOP_TS_AUTH_KEY"] = authKey.trim()
                 environment()["WINDHOP_TS_IFACES"] = ifacesJson
+                environment()["WINDHOP_TS_DNS"] = dnsServers
+                environment()["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
                 environment()["HOME"] = context.filesDir.absolutePath
                 environment()["TMPDIR"] = context.cacheDir.absolutePath
             }
@@ -266,6 +271,31 @@ object WindhopTailscale {
             conn.disconnect()
         } catch (_: Exception) {
         }
+    }
+
+    private fun collectPhysicalDnsServers(context: Context): String {
+        val out = LinkedHashSet<String>()
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return ""
+            @Suppress("DEPRECATION")
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (dns in lp.dnsServers) {
+                    if (dns is Inet4Address) {
+                        val ip = dns.hostAddress
+                        if (!ip.isNullOrBlank() && ip != "127.0.0.1") {
+                            out.add(ip)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out.joinToString(",")
     }
 
     /**
