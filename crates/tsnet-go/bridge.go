@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -75,13 +74,11 @@ var (
 	hasAndroidIf bool
 )
 
-func init() {
-	if runtime.GOOS == "android" {
-		// Android 11+ (API 30+) forbids unprivileged NETLINK_ROUTE binds used by Go's
-		// net.Interfaces(), which otherwise causes `tsnet.Server.Start()` to fail with
-		// `netlinkrib: permission denied`. Supply interfaces pushed from Kotlin instead.
-		netmon.RegisterInterfaceGetter(getAndroidInterfaces)
-	}
+func registerAndroidInterfaceGetter() {
+	// Android 11+ (API 30+) forbids unprivileged NETLINK_ROUTE binds used by Go's
+	// net.Interfaces(), which otherwise causes `tsnet.Server.Start()` to fail with
+	// `netlinkrib: permission denied`. Supply interfaces pushed from Kotlin instead.
+	netmon.RegisterInterfaceGetter(getAndroidInterfaces)
 }
 
 func getAndroidInterfaces() ([]netmon.Interface, error) {

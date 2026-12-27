@@ -5,9 +5,16 @@ import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class TailscaleStatus(
     val running: Boolean = false,
@@ -21,49 +28,29 @@ data class TailscaleStatus(
 )
 
 /**
- * JNI bridge to the embedded Go `tsnet` shared library (`libwindhop_tsnet.so`).
+ * Manages the embedded standalone Go `tsnet` helper process (`nativeLibraryDir/libwindhop_tsnet.so`).
  *
- * Runs a userspace WireGuard/Tailscale node inside the same process as [WindhopVpnService]
- * (whose UID is excluded via `addDisallowedApplication`, guaranteeing zero VPN routing loops)
- * and exposes a local loopback SOCKS5 endpoint consumed by Rust `windhop-engine`.
+ * Running `tsnet` as an isolated child process (instead of `c-shared` dlopen inside ART) avoids
+ * Go-vs-ART signal/TLS conflicts on Android 14–17 arm64, guarantees 100% memory reclamation on stop,
+ * and inherits [WindhopVpnService]'s UID so all Tailscale control/DERP/WireGuard sockets bypass
+ * Android's VPN TUN automatically with zero routing loops.
  */
 object WindhopTailscale {
     private const val TAG = "WindhopTailscale"
+    private const val BINARY_NAME = "libwindhop_tsnet.so"
 
+    private val lock = Any()
     @Volatile
-    private var loaded = false
+    private var process: Process? = null
+    @Volatile
+    private var ctlAddr: String? = null
+    @Volatile
+    private var lastStartError: String = ""
 
-    init {
-        try {
-            System.loadLibrary("windhop_tsnet")
-            loaded = true
-        } catch (e: UnsatisfiedLinkError) {
-            Log.w(TAG, "libwindhop_tsnet.so not packaged in this build: ${e.message}")
-            loaded = false
-        }
-    }
+    private fun binaryFile(context: Context): File =
+        File(context.applicationInfo.nativeLibraryDir, BINARY_NAME)
 
-    fun isAvailable(): Boolean = loaded
-
-    @JvmStatic
-    private external fun nativeStart(
-        controlUrl: String,
-        authKey: String,
-        hostname: String,
-        stateDir: String
-    ): String
-
-    @JvmStatic
-    private external fun nativeStop()
-
-    @JvmStatic
-    private external fun nativeStatusJson(): String
-
-    @JvmStatic
-    private external fun nativeUpdateInterfaces(ifacesJson: String)
-
-    @JvmStatic
-    private external fun nativeOnNetworkChanged()
+    fun isAvailable(context: Context): Boolean = binaryFile(context).exists()
 
     fun stateDir(context: Context): File = File(context.filesDir, "tsnet")
 
@@ -87,7 +74,8 @@ object WindhopTailscale {
     }
 
     /**
-     * Starts embedded `tsnet` and returns its local loopback SOCKS5 address (`127.0.0.1:<port>`).
+     * Spawns the standalone `tsnet` helper process and returns its local loopback SOCKS5 address
+     * (`127.0.0.1:<port>`).
      */
     fun start(
         context: Context,
@@ -95,43 +83,141 @@ object WindhopTailscale {
         authKey: String,
         hostname: String
     ): Result<String> {
-        if (!loaded) {
+        val bin = binaryFile(context)
+        if (!bin.exists()) {
             return Result.failure(IllegalStateException("当前安装包未内置 Tailscale 模块"))
         }
-        updateInterfaces()
+        stop()
+
         val dir = stateDir(context).apply { mkdirs() }
         val host = hostname.trim().ifEmpty { defaultHostname() }
-        val raw = nativeStart(controlUrl.trim(), authKey.trim(), host, dir.absolutePath)
+        val ifacesJson = collectPhysicalInterfacesJson()
+
+        val cmd = listOf(
+            bin.absolutePath,
+            "-android-ifaces",
+            "-control-url", controlUrl.trim(),
+            "-hostname", host,
+            "-state-dir", dir.absolutePath
+        )
+
         return try {
-            val obj = JSONObject(raw)
-            if (obj.optBoolean("ok", false)) {
-                val addr = obj.optString("socks_addr", "")
-                if (addr.isNotEmpty()) {
-                    Result.success(addr)
-                } else {
-                    Result.failure(IllegalStateException("Tailscale 未返回本地代理地址"))
+            val pb = ProcessBuilder(cmd).apply {
+                directory(context.filesDir)
+                redirectErrorStream(true)
+                environment()["WINDHOP_TS_AUTH_KEY"] = authKey.trim()
+                environment()["WINDHOP_TS_IFACES"] = ifacesJson
+                environment()["HOME"] = context.filesDir.absolutePath
+                environment()["TMPDIR"] = context.cacheDir.absolutePath
+            }
+            val proc = pb.start()
+            val readyLatch = CountDownLatch(1)
+            val socksRef = AtomicReference<String?>(null)
+            val ctlRef = AtomicReference<String?>(null)
+            val errRef = AtomicReference<String?>(null)
+
+            Thread({
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val l = line ?: continue
+                            if (l.startsWith("READY ")) {
+                                try {
+                                    val obj = JSONObject(l.removePrefix("READY ").trim())
+                                    socksRef.set(obj.optString("socks_addr", "").ifBlank { null })
+                                    ctlRef.set(obj.optString("ctl_addr", "").ifBlank { null })
+                                } catch (e: Exception) {
+                                    errRef.set("解析 Tailscale 启动结果失败: ${e.message}")
+                                } finally {
+                                    readyLatch.countDown()
+                                }
+                            } else if (l.startsWith("ERR ")) {
+                                val msg = l.removePrefix("ERR ").trim()
+                                errRef.set(msg)
+                                Log.e(TAG, "tsnet error: $msg")
+                                readyLatch.countDown()
+                            } else {
+                                Log.i(TAG, l)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    readyLatch.countDown()
                 }
+            }, "windhop-tsnet-log").apply {
+                isDaemon = true
+                start()
+            }
+
+            val signaled = readyLatch.await(8, TimeUnit.SECONDS)
+            val socks = socksRef.get()
+            val ctl = ctlRef.get()
+            val errMsg = errRef.get()
+
+            if (!signaled || socks.isNullOrEmpty() || ctl.isNullOrEmpty()) {
+                proc.destroyForcibly()
+                val msg = errMsg ?: "Tailscale 启动超时"
+                lastStartError = msg
+                Result.failure(IllegalStateException(msg))
             } else {
-                Result.failure(IllegalStateException(obj.optString("error", "Tailscale 启动失败")))
+                synchronized(lock) {
+                    process = proc
+                    ctlAddr = ctl
+                    lastStartError = ""
+                }
+                Result.success(socks)
             }
         } catch (e: Exception) {
+            lastStartError = e.message ?: "启动失败"
+            Log.e(TAG, "Failed to spawn tsnet helper: ${e.message}", e)
             Result.failure(e)
         }
     }
 
     fun stop() {
-        if (!loaded) return
-        try {
-            nativeStop()
-        } catch (e: Exception) {
-            Log.w(TAG, "nativeStop error: ${e.message}")
+        val oldProc: Process?
+        val oldCtl: String?
+        synchronized(lock) {
+            oldProc = process
+            oldCtl = ctlAddr
+            process = null
+            ctlAddr = null
+        }
+        if (oldCtl != null) {
+            postCtl(oldCtl, "/stop", "")
+        }
+        if (oldProc != null) {
+            try {
+                oldProc.destroy()
+                if (!oldProc.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    oldProc.destroyForcibly()
+                }
+            } catch (_: Exception) {
+                try {
+                    oldProc.destroyForcibly()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
     fun status(): TailscaleStatus {
-        if (!loaded) return TailscaleStatus()
+        val ctl = ctlAddr
+        val proc = process
+        if (ctl == null || proc == null || !proc.isAlive) {
+            return TailscaleStatus(lastError = lastStartError)
+        }
         return try {
-            val obj = JSONObject(nativeStatusJson())
+            val conn = (URL("http://$ctl/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1000
+                readTimeout = 1500
+            }
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val obj = JSONObject(raw)
             val routes = mutableListOf<String>()
             val arr = obj.optJSONArray("subnet_routes")
             if (arr != null) {
@@ -151,26 +237,34 @@ object WindhopTailscale {
                 lastError = obj.optString("last_error", "")
             )
         } catch (_: Exception) {
-            TailscaleStatus()
-        }
-    }
-
-    fun updateInterfaces() {
-        if (!loaded) return
-        try {
-            nativeUpdateInterfaces(collectPhysicalInterfacesJson())
-        } catch (e: Exception) {
-            Log.w(TAG, "updateInterfaces error: ${e.message}")
+            TailscaleStatus(running = proc.isAlive, lastError = lastStartError)
         }
     }
 
     fun onNetworkChanged() {
-        if (!loaded) return
-        updateInterfaces()
+        val ctl = ctlAddr ?: return
+        val ifacesJson = collectPhysicalInterfacesJson()
+        Thread({
+            postCtl(ctl, "/interfaces", ifacesJson)
+            postCtl(ctl, "/network-changed", "")
+        }, "windhop-tsnet-net").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun postCtl(ctl: String, path: String, body: String) {
         try {
-            nativeOnNetworkChanged()
-        } catch (e: Exception) {
-            Log.w(TAG, "onNetworkChanged error: ${e.message}")
+            val conn = (URL("http://$ctl$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 1000
+                readTimeout = 1500
+                doOutput = true
+            }
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            conn.responseCode
+            conn.disconnect()
+        } catch (_: Exception) {
         }
     }
 

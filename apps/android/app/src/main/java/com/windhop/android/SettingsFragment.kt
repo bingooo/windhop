@@ -235,17 +235,11 @@ class SettingsFragment : Fragment() {
 
     private fun formatTailscaleSummary(s: AppSettings, vpnConnected: Boolean): String {
         if (!s.tailscaleEnabled) return "未启用 · 支持自定义 Control URL 与 Auth Key"
-        if (!WindhopTailscale.isAvailable()) return "当前安装包未内置 Tailscale 模块"
+        if (!WindhopTailscale.isAvailable(requireContext())) return "当前安装包未内置 Tailscale 模块"
         val subnetCount = countRuleLines(s.tailscaleSubnets)
         val subnetPart = if (subnetCount > 0) " · $subnetCount 个远端网段" else ""
         if (!vpnConnected) return "已启用$subnetPart · 连接 VPN 后自动组网"
-        val ts = WindhopTailscale.status()
-        return when {
-            ts.connected && ts.selfIp.isNotEmpty() -> "已连接 · ${ts.selfIp}$subnetPart"
-            ts.lastError.isNotEmpty() -> "连接异常 · ${ts.lastError.take(40)}"
-            ts.running -> "正在连接 Tailscale…$subnetPart"
-            else -> "已启用$subnetPart"
-        }
+        return "已启用$subnetPart · 点击查看组网状态"
     }
 
     private fun showTailscaleDialog() {
@@ -259,30 +253,39 @@ class SettingsFragment : Fragment() {
         }
         scroll.addView(layout)
 
-        val tsStatus = if (WindhopController.state.value.connected && s.tailscaleEnabled) {
-            WindhopTailscale.status()
-        } else {
-            null
+        val tvStatus = TextView(ctx).apply {
+            text = if (WindhopController.state.value.connected && s.tailscaleEnabled) {
+                "状态：正在查询…"
+            } else {
+                ""
+            }
+            textSize = 12f
+            setPadding(0, 0, 0, pad / 2)
+            visibility = if (text.isNotEmpty()) View.VISIBLE else View.GONE
         }
-        if (tsStatus != null && (tsStatus.running || tsStatus.lastError.isNotEmpty())) {
-            val statusText = buildString {
-                if (tsStatus.connected) {
-                    append("状态：已连接 (${tsStatus.selfIp}) · ${tsStatus.peerCount} 个节点")
-                } else if (tsStatus.lastError.isNotEmpty()) {
-                    append("状态：${tsStatus.lastError}")
+        layout.addView(tvStatus)
+        if (WindhopController.state.value.connected && s.tailscaleEnabled) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val tsStatus = withContext(Dispatchers.IO) { WindhopTailscale.status() }
+                if (!isAdded) return@launch
+                if (tsStatus.running || tsStatus.lastError.isNotEmpty()) {
+                    tvStatus.text = buildString {
+                        if (tsStatus.connected) {
+                            append("状态：已连接 (${tsStatus.selfIp}) · ${tsStatus.peerCount} 个节点")
+                        } else if (tsStatus.lastError.isNotEmpty()) {
+                            append("状态：${tsStatus.lastError}")
+                        } else {
+                            append("状态：${tsStatus.backendState.ifEmpty { "连接中…" }}")
+                        }
+                        if (tsStatus.subnetRoutes.isNotEmpty()) {
+                            append("\n远端广播网段：${tsStatus.subnetRoutes.joinToString(", ")}")
+                        }
+                    }
+                    tvStatus.visibility = View.VISIBLE
                 } else {
-                    append("状态：${tsStatus.backendState.ifEmpty { "连接中…" }}")
-                }
-                if (tsStatus.subnetRoutes.isNotEmpty()) {
-                    append("\n远端广播网段：${tsStatus.subnetRoutes.joinToString(", ")}")
+                    tvStatus.visibility = View.GONE
                 }
             }
-            val tvStatus = TextView(ctx).apply {
-                text = statusText
-                textSize = 12f
-                setPadding(0, 0, 0, pad / 2)
-            }
-            layout.addView(tvStatus)
         }
 
         val swEnable = MaterialSwitch(ctx).apply {

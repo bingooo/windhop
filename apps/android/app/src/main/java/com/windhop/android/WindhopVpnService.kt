@@ -184,7 +184,7 @@ class WindhopVpnService : VpnService() {
         // loopback SOCKS5 address while connecting asynchronously in the background.
         var tailscaleSocks5: String? = null
         val tailscaleCidrs = mutableListOf<String>()
-        if (settings.tailscaleEnabled && WindhopTailscale.isAvailable()) {
+        if (settings.tailscaleEnabled && WindhopTailscale.isAvailable(this)) {
             val canStartTs = settings.tailscaleAuthKey.isNotBlank() ||
                 WindhopTailscale.hasSavedState(this)
             if (canStartTs) {
