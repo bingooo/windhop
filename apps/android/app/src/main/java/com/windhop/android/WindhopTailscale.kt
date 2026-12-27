@@ -2,8 +2,14 @@ package com.windhop.android
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LocalServerSocket
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.Process as AndroidProcess
+import android.system.Os
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +53,8 @@ object WindhopTailscale {
     @Volatile
     private var ctlAddr: String? = null
     @Volatile
+    private var protectServer: LocalServerSocket? = null
+    @Volatile
     private var lastStartError: String = ""
 
     private fun binaryFile(context: Context): File =
@@ -80,11 +88,12 @@ object WindhopTailscale {
      * (`127.0.0.1:<port>`).
      */
     fun start(
-        context: Context,
+        vpnService: VpnService,
         controlUrl: String,
         authKey: String,
         hostname: String
     ): Result<String> {
+        val context: Context = vpnService
         val bin = binaryFile(context)
         if (!bin.exists()) {
             return Result.failure(IllegalStateException("当前安装包未内置 Tailscale 模块"))
@@ -95,6 +104,7 @@ object WindhopTailscale {
         val host = hostname.trim().ifEmpty { defaultHostname() }
         val ifacesJson = collectPhysicalInterfacesJson()
         val dnsServers = collectPhysicalDnsServers(context)
+        val protectSockName = startProtectServer(vpnService)
 
         val cmd = listOf(
             bin.absolutePath,
@@ -111,6 +121,9 @@ object WindhopTailscale {
                 environment()["WINDHOP_TS_AUTH_KEY"] = authKey.trim()
                 environment()["WINDHOP_TS_IFACES"] = ifacesJson
                 environment()["WINDHOP_TS_DNS"] = dnsServers
+                if (protectSockName != null) {
+                    environment()["WINDHOP_TS_PROTECT_SOCK"] = protectSockName
+                }
                 environment()["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
                 environment()["HOME"] = context.filesDir.absolutePath
                 environment()["TMPDIR"] = context.cacheDir.absolutePath
@@ -184,14 +197,21 @@ object WindhopTailscale {
     fun stop() {
         val oldProc: Process?
         val oldCtl: String?
+        val oldProtect: LocalServerSocket?
         synchronized(lock) {
             oldProc = process
             oldCtl = ctlAddr
+            oldProtect = protectServer
             process = null
             ctlAddr = null
+            protectServer = null
         }
         if (oldCtl != null) {
             postCtl(oldCtl, "/stop", "")
+        }
+        try {
+            oldProtect?.close()
+        } catch (_: Exception) {
         }
         if (oldProc != null) {
             try {
@@ -256,6 +276,104 @@ object WindhopTailscale {
             isDaemon = true
             start()
         }
+    }
+
+    private fun startProtectServer(vpnService: VpnService): String? {
+        val name = "windhop-tsnet-protect-${AndroidProcess.myPid()}-${System.nanoTime()}"
+        return try {
+            val server = LocalServerSocket(name)
+            synchronized(lock) {
+                protectServer = server
+            }
+            val cm = vpnService.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val myUid = AndroidProcess.myUid()
+            Thread({
+                while (true) {
+                    val client = try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    try {
+                        client.soTimeout = 2000
+                        val peerUid = client.peerCredentials.uid
+                        val input = client.inputStream
+                        val reqByte = input.read()
+                        val fds = client.ancillaryFileDescriptors
+                        var ok = false
+                        if (peerUid == myUid && reqByte >= 0 && fds != null && fds.isNotEmpty()) {
+                            val physicalNet = findActivePhysicalNetwork(cm)
+                            ok = true
+                            for (fd in fds) {
+                                try {
+                                    ParcelFileDescriptor.dup(fd).use { pfd ->
+                                        val protected = vpnService.protect(pfd.fd)
+                                        if (physicalNet != null) {
+                                            try {
+                                                physicalNet.bindSocket(pfd.fileDescriptor)
+                                            } catch (_: Exception) {
+                                            }
+                                        }
+                                        if (!protected) {
+                                            ok = false
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "protect fd failed: ${e.message}")
+                                    ok = false
+                                } finally {
+                                    try {
+                                        Os.close(fd)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        } else if (fds != null) {
+                            for (fd in fds) {
+                                try {
+                                    Os.close(fd)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                        client.outputStream.write(if (ok) 0 else 1)
+                        client.outputStream.flush()
+                    } catch (_: Exception) {
+                    } finally {
+                        try {
+                            client.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }, "windhop-tsnet-protect").apply {
+                isDaemon = true
+                start()
+            }
+            name
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start protect socket server: ${e.message}", e)
+            null
+        }
+    }
+
+    private fun findActivePhysicalNetwork(cm: ConnectivityManager?): Network? {
+        if (cm == null) return null
+        var fallback: Network? = null
+        try {
+            @Suppress("DEPRECATION")
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    return net
+                }
+                if (fallback == null) fallback = net
+            }
+        } catch (_: Exception) {
+        }
+        return fallback
     }
 
     private fun postCtl(ctl: String, path: String, body: String) {

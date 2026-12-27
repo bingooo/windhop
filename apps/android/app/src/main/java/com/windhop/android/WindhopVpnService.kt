@@ -189,7 +189,7 @@ class WindhopVpnService : VpnService() {
                 WindhopTailscale.hasSavedState(this)
             if (canStartTs) {
                 val tsRes = WindhopTailscale.start(
-                    context = this,
+                    vpnService = this,
                     controlUrl = settings.tailscaleControlUrl,
                     authKey = settings.tailscaleAuthKey,
                     hostname = settings.tailscaleHostname

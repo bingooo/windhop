@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -34,28 +35,42 @@ func setupAndroidResolver(rawDNS string) {
 	servers = append(servers, "223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53")
 	primary := servers[0]
 
-	dialDNS := func(ctx context.Context, network, _ string) (net.Conn, error) {
-		d := net.Dialer{Timeout: 3 * time.Second}
-		return d.DialContext(ctx, network, primary)
+	newProtectedDialer := func(srv string) func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{
+				Timeout: 3 * time.Second,
+				Control: func(_, _ string, c syscall.RawConn) error {
+					var ctrlErr error
+					if err := c.Control(func(fd uintptr) {
+						ctrlErr = protectAndroidFD(int(fd))
+					}); err != nil {
+						return err
+					}
+					return ctrlErr
+				},
+			}
+			return d.DialContext(ctx, network, srv)
+		}
 	}
 
-	// Mutate net.DefaultResolver IN PLACE so any package that cached its pointer during init()
-	// immediately uses our Android DNS server instead of falling back to [::1]:53.
-	net.DefaultResolver.PreferGo = true
-	net.DefaultResolver.Dial = dialDNS
+	// On GOOS=android with CGO_ENABLED=1, Go's default resolver uses Bionic getaddrinfo
+	// (Android dnsproxyd). Only override net.DefaultResolver when running as GOOS=linux.
+	if runtime.GOOS != "android" {
+		net.DefaultResolver.PreferGo = true
+		net.DefaultResolver.Dial = newProtectedDialer(primary)
+	}
 
-	// Also wire Tailscale's global dnscache directly (and fallback across all DNS servers).
+	// Wire Tailscale's global dnscache fallback across physical DNS servers using protected sockets.
 	cache := dnscache.Get()
-	cache.Forward = net.DefaultResolver
+	if runtime.GOOS != "android" {
+		cache.Forward = net.DefaultResolver
+	}
 	cache.LookupIPFallback = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		var lastErr error
 		for _, srv := range servers {
 			r := &net.Resolver{
 				PreferGo: true,
-				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					d := net.Dialer{Timeout: 3 * time.Second}
-					return d.DialContext(ctx, network, srv)
-				},
+				Dial:     newProtectedDialer(srv),
 			}
 			ips, err := r.LookupNetIP(ctx, "ip4", host)
 			if err == nil && len(ips) > 0 {
@@ -81,6 +96,7 @@ func main() {
 	flag.Parse()
 
 	if *androidIfaces {
+		initAndroidProtect(os.Getenv("WINDHOP_TS_PROTECT_SOCK"))
 		setupAndroidResolver(os.Getenv("WINDHOP_TS_DNS"))
 		if initIfaces := os.Getenv("WINDHOP_TS_IFACES"); initIfaces != "" {
 			_ = updateInterfacesFromJSON(initIfaces)

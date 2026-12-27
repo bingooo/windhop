@@ -35,11 +35,17 @@ echo "==> Building Android FFI libwindhop_ffi.so (arm64-v8a) ..."
 
 if [[ -d "${ROOT_DIR}/crates/tsnet-go" ]]; then
   if command -v go >/dev/null 2>&1; then
-    echo "==> Building Android Tailscale helper libwindhop_tsnet.so (arm64-v8a, static ELF) ..."
+    NDK_HOST_TAG="$(ls -1 "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" | head -n 1 || true)"
+    NDK_CC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin/aarch64-linux-android26-clang"
+    if [[ ! -x "${NDK_CC}" ]]; then
+      echo "Error: Android NDK clang not found at ${NDK_CC}" >&2
+      exit 1
+    fi
+    echo "==> Building Android Tailscale helper libwindhop_tsnet.so (arm64-v8a, GOOS=android Bionic PIE) ..."
     mkdir -p "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a"
     (
       cd "${ROOT_DIR}/crates/tsnet-go" && \
-      GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+      GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="${NDK_CC}" \
       go build -trimpath -ldflags="-s -w" \
         -o "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a/libwindhop_tsnet.so" .
     )
