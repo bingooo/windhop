@@ -58,6 +58,7 @@ class WindhopVpnService : VpnService() {
             if (prev != null && prev != newHandle) {
                 Log.i(TAG, "Physical network changed ($prev -> $newHandle); refreshing proxy transport")
                 WindhopCore.onNetworkChanged()
+                WindhopTailscale.onNetworkChanged()
             }
         }
 
@@ -68,6 +69,7 @@ class WindhopVpnService : VpnService() {
                 Log.i(TAG, "Active physical network lost ($lostHandle); invalidating stale proxy session")
                 activePhysicalNetHandle = null
                 WindhopCore.onNetworkChanged()
+                WindhopTailscale.onNetworkChanged()
             }
         }
     }
@@ -176,9 +178,44 @@ class WindhopVpnService : VpnService() {
     private fun startCoreAndTun() {
         val store = WindhopController.store
         val cfg = store.current()
-        val configJson = store.buildEngineConfigJson(cfg)
+        val settings = cfg.settings
+
+        // Optionally start embedded userspace Tailscale (`tsnet`) first to obtain its local
+        // loopback SOCKS5 address while connecting asynchronously in the background.
+        var tailscaleSocks5: String? = null
+        val tailscaleCidrs = mutableListOf<String>()
+        if (settings.tailscaleEnabled && WindhopTailscale.isAvailable()) {
+            val canStartTs = settings.tailscaleAuthKey.isNotBlank() ||
+                WindhopTailscale.hasSavedState(this)
+            if (canStartTs) {
+                val tsRes = WindhopTailscale.start(
+                    context = this,
+                    controlUrl = settings.tailscaleControlUrl,
+                    authKey = settings.tailscaleAuthKey,
+                    hostname = settings.tailscaleHostname
+                )
+                tsRes.onSuccess { socksAddr ->
+                    tailscaleSocks5 = socksAddr
+                    tailscaleCidrs.add("100.64.0.0/10")
+                    val rawSubnets = settings.tailscaleSubnets
+                        .lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .toList()
+                    tailscaleCidrs.addAll(WindhopTailscale.filterNonOverlappingSubnets(rawSubnets))
+                    Log.i(TAG, "Embedded Tailscale started on $socksAddr with routes=$tailscaleCidrs")
+                }.onFailure { err ->
+                    Log.w(TAG, "Embedded Tailscale failed to start: ${err.message}")
+                }
+            } else {
+                Log.w(TAG, "Tailscale enabled but no auth key or saved state present; skipping")
+            }
+        }
+
+        val configJson = store.buildEngineConfigJson(cfg, tailscaleSocks5, tailscaleCidrs)
         if (configJson == null) {
             Log.w(TAG, "No valid active node configured; aborting VPN start")
+            WindhopTailscale.stop()
             WindhopController.onServiceStateChanged(connected = false, error = "请先添加并选择有效节点")
             stopVpn()
             return
@@ -198,6 +235,12 @@ class WindhopVpnService : VpnService() {
         resources.getStringArray(R.array.bypass_private_route).forEach { cidr ->
             val parts = cidr.split('/', limit = 2)
             builder.addRoute(parts[0], parts[1].toInt())
+        }
+
+        // Route Tailscale CGNAT (100.64.0.0/10) and non-overlapping remote subnets into TUN;
+        // local physical LAN subnets remain bypassed so local LAN stays directly accessible.
+        tailscaleCidrs.forEach { cidr ->
+            addCidrRoute(builder, cidr)
         }
 
         cfg.settings.proxyDomains.lineSequence().forEach { line ->
@@ -329,6 +372,7 @@ class WindhopVpnService : VpnService() {
         unregisterNetworkCallback()
         tickerJob?.cancel()
         tickerJob = null
+        WindhopTailscale.stop()
         try {
             WindhopCore.stop()
         } catch (e: Exception) {

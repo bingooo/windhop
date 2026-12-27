@@ -31,7 +31,12 @@ data class AppSettings(
     val directDomains: String = "",
     val proxyDomains: String = "",
     val showSpeedInNotification: Boolean = false,
-    val autoStartOnBoot: Boolean = false
+    val autoStartOnBoot: Boolean = false,
+    val tailscaleEnabled: Boolean = false,
+    val tailscaleControlUrl: String = "",
+    val tailscaleAuthKey: String = "",
+    val tailscaleHostname: String = "",
+    val tailscaleSubnets: String = ""
 )
 
 data class WindhopConfig(
@@ -113,7 +118,11 @@ class ConfigStore(private val context: Context) {
     /**
      * Builds the listener-free `EngineConfig` JSON consumed by `WindhopCore.startWithTunFd`.
      */
-    fun buildEngineConfigJson(cfg: WindhopConfig = cached): String? {
+    fun buildEngineConfigJson(
+        cfg: WindhopConfig = cached,
+        tailscaleSocks5: String? = null,
+        tailscaleCidrs: List<String> = emptyList()
+    ): String? {
         val node = cfg.activeNode() ?: return null
         if (!node.isValid) return null
         val s = cfg.settings
@@ -146,6 +155,10 @@ class ConfigStore(private val context: Context) {
             put("proxy_domains", proxyDomains)
             put("direct_cidrs", directCidrs)
             put("proxy_cidrs", proxyCidrs)
+            if (!tailscaleSocks5.isNullOrBlank() && tailscaleCidrs.isNotEmpty()) {
+                put("tailscale_socks5", tailscaleSocks5)
+                put("tailscale_cidrs", JSONArray(tailscaleCidrs))
+            }
         }
 
         val dns = JSONObject().apply {
@@ -206,6 +219,11 @@ class ConfigStore(private val context: Context) {
                 put("proxyDomains", s.proxyDomains)
                 put("showSpeedInNotification", s.showSpeedInNotification)
                 put("autoStartOnBoot", s.autoStartOnBoot)
+                put("tailscaleEnabled", s.tailscaleEnabled)
+                put("tailscaleControlUrl", s.tailscaleControlUrl)
+                put("tailscaleAuthKey", s.tailscaleAuthKey)
+                put("tailscaleHostname", s.tailscaleHostname)
+                put("tailscaleSubnets", s.tailscaleSubnets)
             })
         }
         val tmp = File(context.filesDir, "windhop_config.json.tmp")
@@ -252,7 +270,12 @@ class ConfigStore(private val context: Context) {
             directDomains = s.optString("directDomains", ""),
             proxyDomains = s.optString("proxyDomains", ""),
             showSpeedInNotification = s.optBoolean("showSpeedInNotification", false),
-            autoStartOnBoot = s.optBoolean("autoStartOnBoot", false)
+            autoStartOnBoot = s.optBoolean("autoStartOnBoot", false),
+            tailscaleEnabled = s.optBoolean("tailscaleEnabled", false),
+            tailscaleControlUrl = s.optString("tailscaleControlUrl", ""),
+            tailscaleAuthKey = s.optString("tailscaleAuthKey", ""),
+            tailscaleHostname = s.optString("tailscaleHostname", ""),
+            tailscaleSubnets = s.optString("tailscaleSubnets", "")
         )
         return WindhopConfig(nodes = nodes, settings = settings)
     }

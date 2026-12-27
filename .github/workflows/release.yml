@@ -91,6 +91,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/tsnet-go/go.mod
+          cache-dependency-path: crates/tsnet-go/go.sum
       - name: Configure Android SDK & NDK
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"

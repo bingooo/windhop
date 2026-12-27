@@ -62,6 +62,7 @@ class SettingsFragment : Fragment() {
         val tvDomains = view.findViewById<TextView>(R.id.tv_domains_summary)
         val tvRulesSummary = view.findViewById<TextView>(R.id.tv_rules_summary)
         val pbRules = view.findViewById<ProgressBar>(R.id.pb_update_rules)
+        val tvTailscaleSummary = view.findViewById<TextView>(R.id.tv_tailscale_summary)
         val tvTransportSummary = view.findViewById<TextView>(R.id.tv_transport_summary)
         val swNotifSpeed = view.findViewById<MaterialSwitch>(R.id.sw_notif_speed)
         val swBootStart = view.findViewById<MaterialSwitch>(R.id.sw_boot_start)
@@ -119,6 +120,10 @@ class SettingsFragment : Fragment() {
                     ).show()
                 }
             }
+        }
+
+        view.findViewById<View>(R.id.row_tailscale_settings).setOnClickListener {
+            showTailscaleDialog()
         }
 
         view.findViewById<View>(R.id.row_transport_settings).setOnClickListener {
@@ -192,6 +197,7 @@ class SettingsFragment : Fragment() {
                         else -> "Auto (${s.maxRxMbps}/${s.maxTxMbps} Mbps)"
                     }
                     tvTransportSummary.text = "$trLabel · $ccLabel"
+                    tvTailscaleSummary.text = formatTailscaleSummary(s, st.connected)
 
                     if (swNotifSpeed.isChecked != s.showSpeedInNotification) {
                         swNotifSpeed.isChecked = s.showSpeedInNotification
@@ -226,6 +232,157 @@ class SettingsFragment : Fragment() {
 
     private fun countRuleLines(raw: String): Int =
         raw.lineSequence().map { it.trim() }.count { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun formatTailscaleSummary(s: AppSettings, vpnConnected: Boolean): String {
+        if (!s.tailscaleEnabled) return "未启用 · 支持自定义 Control URL 与 Auth Key"
+        if (!WindhopTailscale.isAvailable()) return "当前安装包未内置 Tailscale 模块"
+        val subnetCount = countRuleLines(s.tailscaleSubnets)
+        val subnetPart = if (subnetCount > 0) " · $subnetCount 个远端网段" else ""
+        if (!vpnConnected) return "已启用$subnetPart · 连接 VPN 后自动组网"
+        val ts = WindhopTailscale.status()
+        return when {
+            ts.connected && ts.selfIp.isNotEmpty() -> "已连接 · ${ts.selfIp}$subnetPart"
+            ts.lastError.isNotEmpty() -> "连接异常 · ${ts.lastError.take(40)}"
+            ts.running -> "正在连接 Tailscale…$subnetPart"
+            else -> "已启用$subnetPart"
+        }
+    }
+
+    private fun showTailscaleDialog() {
+        val ctx = requireContext()
+        val s = WindhopController.store.current().settings
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val scroll = androidx.core.widget.NestedScrollView(ctx)
+        val layout = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        scroll.addView(layout)
+
+        val tsStatus = if (WindhopController.state.value.connected && s.tailscaleEnabled) {
+            WindhopTailscale.status()
+        } else {
+            null
+        }
+        if (tsStatus != null && (tsStatus.running || tsStatus.lastError.isNotEmpty())) {
+            val statusText = buildString {
+                if (tsStatus.connected) {
+                    append("状态：已连接 (${tsStatus.selfIp}) · ${tsStatus.peerCount} 个节点")
+                } else if (tsStatus.lastError.isNotEmpty()) {
+                    append("状态：${tsStatus.lastError}")
+                } else {
+                    append("状态：${tsStatus.backendState.ifEmpty { "连接中…" }}")
+                }
+                if (tsStatus.subnetRoutes.isNotEmpty()) {
+                    append("\n远端广播网段：${tsStatus.subnetRoutes.joinToString(", ")}")
+                }
+            }
+            val tvStatus = TextView(ctx).apply {
+                text = statusText
+                textSize = 12f
+                setPadding(0, 0, 0, pad / 2)
+            }
+            layout.addView(tvStatus)
+        }
+
+        val swEnable = MaterialSwitch(ctx).apply {
+            text = "启用 Tailscale 组网"
+            isChecked = s.tailscaleEnabled
+        }
+        layout.addView(swEnable)
+
+        val lblUrl = TextView(ctx).apply {
+            text = "控制服务器 URL（可选，留空使用官方 Tailscale）"
+            textSize = 12f
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val etUrl = EditText(ctx).apply {
+            setText(s.tailscaleControlUrl)
+            hint = "例如：https://headscale.example.com"
+            isSingleLine = true
+        }
+
+        val lblKey = TextView(ctx).apply {
+            text = "预认证密钥 Auth Key（已保存凭证后可留空）"
+            textSize = 12f
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val etKey = EditText(ctx).apply {
+            setText(s.tailscaleAuthKey)
+            hint = "tskey-auth-... 或 Headscale PreAuthKey"
+            isSingleLine = true
+        }
+
+        val lblSubnets = TextView(ctx).apply {
+            text = "远端局域网网段 CIDR（每行一个，本地 Wi-Fi 网段会自动避让）"
+            textSize = 12f
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val etSubnets = EditText(ctx).apply {
+            setText(s.tailscaleSubnets)
+            hint = "例如：\n192.168.101.0/24"
+            minLines = 2
+            maxLines = 4
+            isSingleLine = false
+        }
+
+        val lblHost = TextView(ctx).apply {
+            text = "设备名称（可选）"
+            textSize = 12f
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val etHost = EditText(ctx).apply {
+            setText(s.tailscaleHostname)
+            hint = WindhopTailscale.defaultHostname()
+            isSingleLine = true
+        }
+
+        layout.addView(lblUrl)
+        layout.addView(etUrl)
+        layout.addView(lblKey)
+        layout.addView(etKey)
+        layout.addView(lblSubnets)
+        layout.addView(etSubnets)
+        layout.addView(lblHost)
+        layout.addView(etHost)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Tailscale 组网设置")
+            .setView(scroll)
+            .setPositiveButton(R.string.save) { _, _ ->
+                val enabled = swEnable.isChecked
+                val url = etUrl.text.toString().trim()
+                val key = etKey.text.toString().trim()
+                val subnets = etSubnets.text.toString().trim()
+                val host = etHost.text.toString().trim()
+
+                if (enabled && key.isEmpty() && !WindhopTailscale.hasSavedState(ctx)) {
+                    Toast.makeText(ctx, "首次启用请填写 Auth Key", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val controlChanged = url != s.tailscaleControlUrl
+                if (controlChanged) {
+                    WindhopTailscale.clearSavedState(ctx)
+                }
+
+                WindhopController.updateSettings(restartVpnIfConnected = true) {
+                    it.copy(
+                        tailscaleEnabled = enabled,
+                        tailscaleControlUrl = url,
+                        tailscaleAuthKey = key,
+                        tailscaleSubnets = subnets,
+                        tailscaleHostname = host
+                    )
+                }
+                Toast.makeText(ctx, "Tailscale 设置已保存", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("重置节点") { _, _ ->
+                WindhopTailscale.clearSavedState(ctx)
+                Toast.makeText(ctx, "已清除 Tailscale 节点状态，重连后将使用 Auth Key 重新注册", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
 
     private fun showTransportSheet() {
         val ctx = requireContext()

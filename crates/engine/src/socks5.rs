@@ -264,7 +264,7 @@ async fn handle_udp_associate(
                 }
 
                 match action {
-                    RouteAction::Reject => continue,
+                    RouteAction::Reject | RouteAction::Tailscale => continue,
                     RouteAction::Direct => {
                         let dest = match resolve_direct_udp(&target).await {
                             Ok(sa) => sa,

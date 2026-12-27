@@ -140,7 +140,7 @@ impl StatsRegistry {
             RouteAction::Direct => {
                 self.direct_conns.fetch_add(1, Ordering::Relaxed);
             }
-            RouteAction::Proxy => {
+            RouteAction::Proxy | RouteAction::Tailscale => {
                 self.proxy_conns.fetch_add(1, Ordering::Relaxed);
             }
             RouteAction::Reject => {

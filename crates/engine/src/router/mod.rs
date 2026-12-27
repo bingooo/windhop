@@ -54,6 +54,7 @@ pub enum RouteAction {
     Direct,
     Proxy,
     Reject,
+    Tailscale,
 }
 
 /// DNS QNAME classification for the dual-upstream anti-pollution resolver.
@@ -90,6 +91,8 @@ struct RuleTables {
     reject_domains: DomainMatcher,
     cn_ips: IpRadixSet,
     proxy_ips: IpRadixSet,
+    tailscale_socks5: Option<String>,
+    tailscale_ips: IpRadixSet,
     adblock_enabled: bool,
     external_domains_loaded: bool,
     external_ips_loaded: bool,
@@ -175,6 +178,28 @@ impl Router {
         t.cn_ips.contains(ip) || t.custom_direct_ips.contains(ip)
     }
 
+    /// Returns the local SOCKS5 address for embedded Tailscale, if configured and active.
+    pub fn tailscale_socks5(&self) -> Option<String> {
+        self.tables
+            .read()
+            .ok()
+            .and_then(|t| t.tailscale_socks5.clone())
+    }
+
+    /// Returns true if `ip` should be routed directly into the embedded Tailscale mesh.
+    pub fn is_tailscale_ip(&self, ip: IpAddr) -> bool {
+        let Ok(t) = self.tables.read() else {
+            return false;
+        };
+        if t.tailscale_socks5.is_none() || t.tailscale_ips.is_empty() {
+            return false;
+        }
+        if !t.allow_proxy_private && t.server_ips.contains(&ip) {
+            return false;
+        }
+        t.tailscale_ips.contains(ip)
+    }
+
     /// Classifies a DNS query domain (`QNAME`) for dual-upstream routing.
     pub fn classify_dns_domain(&self, domain: &str) -> DnsRouteClass {
         let norm = normalize_domain(domain);
@@ -236,13 +261,18 @@ impl Router {
             .or(dns_learned_domain)
             .map(normalize_domain);
 
-        // Step 1: Private / Loopback / Server's own IP or domain -> ALWAYS DIRECT (anti-loop)
+        // Step 1: Server's own IP/domain -> ALWAYS DIRECT (anti-loop),
+        // then Tailscale CIDRs (so 100.64.0.0/10 & remote subnets coexist with local LAN),
+        // then Private / Loopback / Local -> DIRECT.
         if let Some(ip) = target_ip {
-            if !t.allow_proxy_private && is_private_or_local_ip(ip) {
-                return (RouteAction::Direct, "private-ip");
-            }
             if !t.allow_proxy_private && t.server_ips.contains(&ip) {
                 return (RouteAction::Direct, "server-ip");
+            }
+            if t.tailscale_socks5.is_some() && t.tailscale_ips.contains(ip) {
+                return (RouteAction::Tailscale, "tailscale-cidr");
+            }
+            if !t.allow_proxy_private && is_private_or_local_ip(ip) {
+                return (RouteAction::Direct, "private-ip");
             }
         }
         if let Some(ref d) = effective_domain {
@@ -355,6 +385,18 @@ fn compile_tables(
     let mut reject_domains = DomainMatcher::new();
     let mut cn_ips = IpRadixSet::new();
     let proxy_ips = IpRadixSet::new();
+    let mut tailscale_ips = IpRadixSet::new();
+    let tailscale_socks5 = cfg
+        .tailscale_socks5
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if tailscale_socks5.is_some() {
+        for c in &cfg.tailscale_cidrs {
+            tailscale_ips.insert_cidr(c);
+        }
+    }
     let mut external_domains_loaded = false;
     let mut external_ips_loaded = false;
     let mut newest_mtime_ms: Option<u64> = None;
@@ -474,6 +516,8 @@ fn compile_tables(
         reject_domains,
         cn_ips,
         proxy_ips,
+        tailscale_socks5,
+        tailscale_ips,
         adblock_enabled: cfg.enable_adblock,
         external_domains_loaded,
         external_ips_loaded,
@@ -639,6 +683,42 @@ mod tests {
                     .0,
                 RouteAction::Reject,
                 "TCP adblock failed in {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tailscale_routes_coexist_with_local_lan_across_all_modes() {
+        let cfg = RoutingConfig {
+            tailscale_socks5: Some("127.0.0.1:41234".to_string()),
+            tailscale_cidrs: vec!["100.64.0.0/10".to_string(), "192.168.101.0/24".to_string()],
+            rules_dir: Some(PathBuf::from("/nonexistent-windhop-test-rules-dir")),
+            ..RoutingConfig::default()
+        };
+        let router = Router::build(&cfg, vec![], vec![]);
+
+        for mode in [RouteMode::Rule, RouteMode::Global, RouteMode::Direct] {
+            router.set_mode(mode);
+            // Tailscale CGNAT IP -> Tailscale
+            assert_eq!(
+                router
+                    .decide(&TargetAddr::Ipv4(Ipv4Addr::new(100, 100, 1, 2), 22), None, None)
+                    .0,
+                RouteAction::Tailscale
+            );
+            // Remote Tailscale subnet -> Tailscale
+            assert_eq!(
+                router
+                    .decide(&TargetAddr::Ipv4(Ipv4Addr::new(192, 168, 101, 50), 80), None, None)
+                    .0,
+                RouteAction::Tailscale
+            );
+            // Local LAN subnet -> Direct (never swallowed by Tailscale or Global proxy)
+            assert_eq!(
+                router
+                    .decide(&TargetAddr::Ipv4(Ipv4Addr::new(192, 168, 17, 1), 80), None, None)
+                    .0,
+                RouteAction::Direct
             );
         }
     }

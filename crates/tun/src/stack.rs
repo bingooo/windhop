@@ -1114,7 +1114,7 @@ async fn run_udp_flow(
         .record_route("tun-udp", &target.to_string(), None, action, rule);
 
     match action {
-        RouteAction::Reject => {}
+        RouteAction::Reject | RouteAction::Tailscale => {}
         RouteAction::Direct => {
             let Ok(sock) = direct_bind::bind_tokio_udp_v4_for_target(*dst.ip()).await else {
                 return;

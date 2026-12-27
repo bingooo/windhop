@@ -136,6 +136,14 @@ pub struct RoutingConfig {
     #[serde(default)]
     pub reject_cidrs: Vec<String>,
 
+    /// Optional local SOCKS5 address (`127.0.0.1:<port>`) exposed by embedded Tailscale (`tsnet`).
+    #[serde(default)]
+    pub tailscale_socks5: Option<String>,
+
+    /// IP CIDRs routed into Tailscale (e.g. `100.64.0.0/10` and remote subnet router CIDRs).
+    #[serde(default)]
+    pub tailscale_cidrs: Vec<String>,
+
     /// External rule files (supports Loyalsoldier `.txt`, Clash YAML `payload:`, or bare domains).
     #[serde(default)]
     pub direct_domain_files: Vec<PathBuf>,
@@ -191,6 +199,8 @@ impl Default for RoutingConfig {
             direct_cidrs: Vec::new(),
             proxy_cidrs: Vec::new(),
             reject_cidrs: Vec::new(),
+            tailscale_socks5: None,
+            tailscale_cidrs: Vec::new(),
             direct_domain_files: Vec::new(),
             proxy_domain_files: Vec::new(),
             reject_domain_files: Vec::new(),

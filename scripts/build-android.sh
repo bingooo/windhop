@@ -33,6 +33,24 @@ fi
 echo "==> Building Android FFI libwindhop_ffi.so (arm64-v8a) ..."
 (cd "${ROOT_DIR}" && cargo ndk -t arm64-v8a -P 26 -o apps/android/app/src/main/jniLibs build -p windhop-ffi --release)
 
+if [[ -d "${ROOT_DIR}/crates/tsnet-go" ]]; then
+  if command -v go >/dev/null 2>&1; then
+    echo "==> Building Android Tailscale bridge libwindhop_tsnet.so (arm64-v8a) ..."
+    NDK_HOST_TAG="$(ls -1 "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" | head -n 1)"
+    NDK_CC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin/aarch64-linux-android26-clang"
+    mkdir -p "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a"
+    (
+      cd "${ROOT_DIR}/crates/tsnet-go" && \
+      GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="${NDK_CC}" \
+      go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+        -o "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a/libwindhop_tsnet.so" .
+    )
+    rm -f "${ROOT_DIR}/apps/android/app/src/main/jniLibs/arm64-v8a/libwindhop_tsnet.h"
+  else
+    echo "Warning: 'go' not found on PATH; skipping libwindhop_tsnet.so build" >&2
+  fi
+fi
+
 echo "==> Building Android Release APK ..."
 (cd "${ROOT_DIR}/apps/android" && ./gradlew assembleRelease --no-daemon)
 

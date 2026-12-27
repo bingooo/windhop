@@ -56,6 +56,22 @@ impl OutboundManager {
         let _guard = self.stats.track_conn();
 
         let target_ip = target.as_socket_addr().map(|sa| sa.ip());
+        // Fast-path Tailscale IPs without waiting on the 120ms TLS/HTTP sniffer (prevents stalls
+        // on server-speaks-first protocols such as SSH, SMB, or databases over Tailscale).
+        if let Some(ip) = target_ip {
+            if self.router.is_tailscale_ip(ip) {
+                self.stats.record_route(
+                    inbound,
+                    &target.to_string(),
+                    None,
+                    RouteAction::Tailscale,
+                    "tailscale-cidr",
+                );
+                return self
+                    .dispatch_tcp(client, target, None, RouteAction::Tailscale)
+                    .await;
+            }
+        }
         let dns_learned = target_ip.and_then(|ip| self.ip_domain_map.lookup(ip));
 
         // Sniff pure-IP streams if sniffing is enabled and we don't already have an explicit domain.
@@ -160,6 +176,30 @@ impl OutboundManager {
                 let _ = tokio::join!(c2r, r2c);
                 Ok(())
             }
+            RouteAction::Tailscale => {
+                let socks_addr = self
+                    .router
+                    .tailscale_socks5()
+                    .ok_or_else(|| anyhow!("Tailscale SOCKS5 endpoint is not configured"))?;
+                let mut remote = dial_socks5_tcp(&socks_addr, &target).await?;
+                let (mut c_r, mut c_w) = tokio::io::split(client);
+                let (mut r_r, mut r_w) = remote.split();
+                let stats_up = self.stats.clone();
+                let stats_dn = self.stats.clone();
+
+                let c2r = async {
+                    let res = copy_counted(&mut c_r, &mut r_w, &stats_up, true).await;
+                    let _ = r_w.shutdown().await;
+                    res
+                };
+                let r2c = async {
+                    let res = copy_counted(&mut r_r, &mut c_w, &stats_dn, false).await;
+                    let _ = c_w.shutdown().await;
+                    res
+                };
+                let _ = tokio::join!(c2r, r2c);
+                Ok(())
+            }
             RouteAction::Proxy => {
                 let transport = self.current_transport()?;
                 let proxy_stream = transport.open_tcp_stream(target.clone()).await?;
@@ -231,6 +271,75 @@ impl OutboundManager {
             }
         }
     }
+}
+
+async fn dial_socks5_tcp(socks_addr: &str, target: &TargetAddr) -> Result<TcpStream> {
+    let sa: SocketAddr = socks_addr
+        .parse()
+        .map_err(|e| anyhow!("invalid Tailscale SOCKS5 address '{socks_addr}': {e}"))?;
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(sa))
+        .await
+        .map_err(|_| anyhow!("connect to local Tailscale SOCKS5 {sa} timed out"))??;
+    let _ = stream.set_nodelay(true);
+
+    // RFC 1928 no-auth greeting: VER=5, NMETHODS=1, METHOD=0x00
+    stream.write_all(&[0x05, 0x01, 0x00]).await?;
+    let mut greet_resp = [0u8; 2];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut greet_resp))
+        .await
+        .map_err(|_| anyhow!("Tailscale SOCKS5 greeting timed out"))??;
+    if greet_resp != [0x05, 0x00] {
+        anyhow::bail!("Tailscale SOCKS5 greeting rejected: {greet_resp:?}");
+    }
+
+    // RFC 1928 CONNECT request
+    let mut req = Vec::with_capacity(24);
+    req.extend_from_slice(&[0x05, 0x01, 0x00]);
+    match target {
+        TargetAddr::Ipv4(ip, port) => {
+            req.push(0x01);
+            req.extend_from_slice(&ip.octets());
+            req.extend_from_slice(&port.to_be_bytes());
+        }
+        TargetAddr::Ipv6(ip, port) => {
+            req.push(0x04);
+            req.extend_from_slice(&ip.octets());
+            req.extend_from_slice(&port.to_be_bytes());
+        }
+        TargetAddr::Domain(host, port) => {
+            let hb = host.as_bytes();
+            if hb.len() > 255 {
+                anyhow::bail!("domain too long for SOCKS5");
+            }
+            req.push(0x03);
+            req.push(hb.len() as u8);
+            req.extend_from_slice(hb);
+            req.extend_from_slice(&port.to_be_bytes());
+        }
+    }
+    stream.write_all(&req).await?;
+
+    // Reply: VER(1) REP(1) RSV(1) ATYP(1) BND.ADDR BND.PORT(2)
+    let mut head = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(20), stream.read_exact(&mut head))
+        .await
+        .map_err(|_| anyhow!("Tailscale SOCKS5 dial to {target} timed out"))??;
+    if head[0] != 0x05 || head[1] != 0x00 {
+        anyhow::bail!("Tailscale SOCKS5 CONNECT to {target} failed (REP=0x{:02x})", head[1]);
+    }
+    let skip_len = match head[3] {
+        0x01 => 4 + 2,
+        0x04 => 16 + 2,
+        0x03 => {
+            let mut l = [0u8; 1];
+            stream.read_exact(&mut l).await?;
+            l[0] as usize + 2
+        }
+        other => anyhow::bail!("unexpected Tailscale SOCKS5 ATYP: 0x{other:02x}"),
+    };
+    let mut discard = [0u8; 260];
+    stream.read_exact(&mut discard[..skip_len]).await?;
+    Ok(stream)
 }
 
 async fn dial_direct_ipv4_domain(host: &str, port: u16) -> Result<TcpStream> {
