@@ -8,11 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
+
+	"tailscale.com/net/dnscache"
 )
 
 func setupAndroidResolver(rawDNS string) {
@@ -27,23 +30,40 @@ func setupAndroidResolver(rawDNS string) {
 		}
 		servers = append(servers, s)
 	}
-	// Reliable fallbacks when Android LinkProperties DNS is unavailable or unreachable.
+	// Reliable public DNS fallbacks when Android LinkProperties DNS is empty.
 	servers = append(servers, "223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53")
+	primary := servers[0]
 
-	net.DefaultResolver = &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 3 * time.Second}
-			var lastErr error
-			for _, srv := range servers {
-				conn, err := d.DialContext(ctx, network, srv)
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
+	dialDNS := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		d := net.Dialer{Timeout: 3 * time.Second}
+		return d.DialContext(ctx, network, primary)
+	}
+
+	// Mutate net.DefaultResolver IN PLACE so any package that cached its pointer during init()
+	// immediately uses our Android DNS server instead of falling back to [::1]:53.
+	net.DefaultResolver.PreferGo = true
+	net.DefaultResolver.Dial = dialDNS
+
+	// Also wire Tailscale's global dnscache directly (and fallback across all DNS servers).
+	cache := dnscache.Get()
+	cache.Forward = net.DefaultResolver
+	cache.LookupIPFallback = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		var lastErr error
+		for _, srv := range servers {
+			r := &net.Resolver{
+				PreferGo: true,
+				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					d := net.Dialer{Timeout: 3 * time.Second}
+					return d.DialContext(ctx, network, srv)
+				},
 			}
-			return nil, lastErr
-		},
+			ips, err := r.LookupNetIP(ctx, "ip4", host)
+			if err == nil && len(ips) > 0 {
+				return ips, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
 	}
 }
 
