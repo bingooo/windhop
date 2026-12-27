@@ -257,7 +257,7 @@ class SettingsFragment : Fragment() {
             } else {
                 ""
             }
-            textSize = 12f
+            textSize = 13f
             setPadding(0, 0, 0, pad / 2)
             visibility = if (text.isNotEmpty()) View.VISIBLE else View.GONE
         }
@@ -288,42 +288,49 @@ class SettingsFragment : Fragment() {
 
         val swEnable = MaterialSwitch(ctx).apply {
             text = "启用 Tailscale 组网"
+            textSize = 15f
             isChecked = s.tailscaleEnabled
         }
         layout.addView(swEnable)
 
         val lblUrl = TextView(ctx).apply {
             text = "控制服务器 URL（可选，留空使用官方 Tailscale）"
-            textSize = 12f
+            textSize = 13f
             setPadding(0, pad / 2, 0, 0)
         }
         val etUrl = EditText(ctx).apply {
             setText(s.tailscaleControlUrl)
             hint = "例如：https://headscale.example.com"
+            textSize = 14f
+            typeface = android.graphics.Typeface.DEFAULT
             isSingleLine = true
         }
 
         val lblKey = TextView(ctx).apply {
             text = "预认证密钥 Auth Key（首次注册后可留空）"
-            textSize = 12f
+            textSize = 13f
             setPadding(0, pad / 2, 0, 0)
         }
         val etKey = EditText(ctx).apply {
             setText(s.tailscaleAuthKey)
             hint = "tskey-auth-... 或 Headscale PreAuthKey"
+            textSize = 14f
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = android.graphics.Typeface.DEFAULT
             isSingleLine = true
         }
 
         val lblSubnets = TextView(ctx).apply {
             text = "额外远端网段 CIDR（可选，留空自动发现，本地 Wi-Fi 自动避让）"
-            textSize = 12f
+            textSize = 13f
             setPadding(0, pad / 2, 0, 0)
         }
         val etSubnets = EditText(ctx).apply {
             setText(s.tailscaleSubnets)
             hint = "通常留空即可；需要补充时每行填一个 CIDR"
+            textSize = 14f
+            typeface = android.graphics.Typeface.DEFAULT
             minLines = 1
             maxLines = 3
             isSingleLine = false
@@ -331,12 +338,14 @@ class SettingsFragment : Fragment() {
 
         val lblHost = TextView(ctx).apply {
             text = "设备名称（可选）"
-            textSize = 12f
+            textSize = 13f
             setPadding(0, pad / 2, 0, 0)
         }
         val etHost = EditText(ctx).apply {
             setText(s.tailscaleHostname)
             hint = WindhopTailscale.defaultHostname()
+            textSize = 14f
+            typeface = android.graphics.Typeface.DEFAULT
             isSingleLine = true
         }
 
