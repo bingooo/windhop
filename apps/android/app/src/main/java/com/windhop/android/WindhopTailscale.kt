@@ -266,6 +266,66 @@ object WindhopTailscale {
         }
     }
 
+    /**
+     * Polls `/status` briefly (up to [timeoutMs]) so Headscale/Tailscale control plane has a chance
+     * to deliver advertised subnet routes before the Android VPN TUN routes are built.
+     * Also caches discovered routes on disk so subsequent connects work immediately even on slow links.
+     */
+    fun awaitDiscoveredSubnets(context: Context, timeoutMs: Long = 3500L): List<String> {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastRoutes: List<String> = emptyList()
+        while (System.currentTimeMillis() < deadline) {
+            val st = status()
+            if (st.subnetRoutes.isNotEmpty()) {
+                lastRoutes = st.subnetRoutes
+                saveCachedSubnets(context, lastRoutes)
+                return lastRoutes
+            }
+            if (st.connected && st.backendState == "Running") {
+                // Connected; wait one short tick in case peer netmap routes are still settling.
+                try {
+                    Thread.sleep(250)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val st2 = status()
+                if (st2.subnetRoutes.isNotEmpty()) {
+                    saveCachedSubnets(context, st2.subnetRoutes)
+                    return st2.subnetRoutes
+                }
+                return loadCachedSubnets(context)
+            }
+            try {
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return lastRoutes.ifEmpty { loadCachedSubnets(context) }
+    }
+
+    private fun cachedSubnetsFile(context: Context): File =
+        File(stateDir(context), "cached_subnets.txt")
+
+    private fun saveCachedSubnets(context: Context, routes: List<String>) {
+        try {
+            val dir = stateDir(context)
+            if (!dir.exists()) dir.mkdirs()
+            cachedSubnetsFile(context).writeText(routes.joinToString("\n"))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadCachedSubnets(context: Context): List<String> {
+        return try {
+            val f = cachedSubnetsFile(context)
+            if (!f.isFile) emptyList()
+            else f.readLines().map { it.trim() }.filter { it.isNotEmpty() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun onNetworkChanged() {
         val ctl = ctlAddr ?: return
         val ifacesJson = collectPhysicalInterfacesJson()

@@ -197,13 +197,18 @@ class WindhopVpnService : VpnService() {
                 tsRes.onSuccess { socksAddr ->
                     tailscaleSocks5 = socksAddr
                     tailscaleCidrs.add("100.64.0.0/10")
-                    val rawSubnets = settings.tailscaleSubnets
+                    val manualSubnets = settings.tailscaleSubnets
                         .lineSequence()
                         .map { it.trim() }
                         .filter { it.isNotEmpty() && !it.startsWith("#") }
                         .toList()
-                    tailscaleCidrs.addAll(WindhopTailscale.filterNonOverlappingSubnets(rawSubnets))
-                    Log.i(TAG, "Embedded Tailscale started on $socksAddr with routes=$tailscaleCidrs")
+                    val discoveredSubnets = WindhopTailscale.awaitDiscoveredSubnets(this)
+                    val combinedSubnets = LinkedHashSet<String>().apply {
+                        addAll(manualSubnets)
+                        addAll(discoveredSubnets)
+                    }.toList()
+                    tailscaleCidrs.addAll(WindhopTailscale.filterNonOverlappingSubnets(combinedSubnets))
+                    Log.i(TAG, "Embedded Tailscale started on $socksAddr with routes=$tailscaleCidrs (discovered=$discoveredSubnets)")
                 }.onFailure { err ->
                     Log.w(TAG, "Embedded Tailscale failed to start: ${err.message}")
                 }
