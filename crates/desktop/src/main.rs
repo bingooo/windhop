@@ -338,6 +338,35 @@ fn init_desktop_tracing(level: &str, log_path: Option<&Path>) {
         .try_init();
 }
 
+/// Raises the soft open-file-descriptor limit (`RLIMIT_NOFILE`) on Unix platforms.
+/// macOS GUI apps launched via LaunchServices inherit a soft limit of 256 FDs, which
+/// is far too low for a local proxy multiplexing browser and desktop traffic.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    const TARGET_NOFILE: libc::rlim_t = 10240;
+    let mut rlim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } != 0 {
+        return;
+    }
+    let desired = rlim.rlim_max.min(TARGET_NOFILE);
+    if rlim.rlim_cur >= desired {
+        return;
+    }
+    let prev = rlim.rlim_cur;
+    rlim.rlim_cur = desired;
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) } == 0 {
+        info!(prev, current = desired, "raised RLIMIT_NOFILE soft limit");
+    } else {
+        warn!(prev, desired, "failed to raise RLIMIT_NOFILE soft limit");
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_fd_limit() {}
+
 fn run_main() -> Result<()> {
     let cli = Cli::parse();
     let cfg_path = resolve_config_path(cli.config);
@@ -410,6 +439,7 @@ fn run_main() -> Result<()> {
         .map(|p| p.join("windhop.log"))
         .unwrap_or_else(|| default_platform_config_dir().join("windhop.log"));
     init_desktop_tracing(&cfg.log_level, Some(&log_file_path));
+    raise_fd_limit();
     info!(log_file = %log_file_path.display(), "windhop runtime logging initialized (max 4 MiB rolling)");
 
     if cli.update_rules {

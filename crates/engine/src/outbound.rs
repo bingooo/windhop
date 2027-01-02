@@ -21,6 +21,7 @@ use crate::stats::StatsRegistry;
 use crate::transport::{ProxyTcpStream, WindhopTransport};
 
 const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HALF_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const COPY_BUF_SIZE: usize = 16 * 1024;
 
 /// Shared outbound dispatcher used by SOCKS5, HTTP proxy, and future TUN/FFI inbounds.
@@ -173,7 +174,7 @@ impl OutboundManager {
                     let _ = c_w.shutdown().await;
                     res
                 };
-                let _ = tokio::join!(c2r, r2c);
+                let _ = join_with_half_close_timeout(c2r, r2c).await;
                 Ok(())
             }
             RouteAction::Tailscale => {
@@ -199,7 +200,7 @@ impl OutboundManager {
                     let _ = c_w.shutdown().await;
                     res
                 };
-                let _ = tokio::join!(c2r, r2c);
+                let _ = join_with_half_close_timeout(c2r, r2c).await;
                 Ok(())
             }
             RouteAction::Proxy => {
@@ -232,8 +233,8 @@ impl OutboundManager {
                             res
                         };
 
-                        let (c2s_res, s2c_res) = tokio::join!(c2s, s2c);
-                        if let Err(err) = s2c_res {
+                        let (c2s_res, s2c_res) = join_with_half_close_timeout(c2s, s2c).await;
+                        if let Some(Err(err)) = s2c_res {
                             match err.kind() {
                                 io::ErrorKind::BrokenPipe
                                 | io::ErrorKind::ConnectionReset
@@ -246,7 +247,7 @@ impl OutboundManager {
                                 }
                             }
                         }
-                        if let Err(err) = c2s_res {
+                        if let Some(Err(err)) = c2s_res {
                             debug!(%target, error = %err, "QUIC stream upload copy ended with error");
                         }
                     }
@@ -266,7 +267,7 @@ impl OutboundManager {
                             let _ = c_w.shutdown().await;
                             res
                         };
-                        let _ = tokio::join!(c2s, s2c);
+                        let _ = join_with_half_close_timeout(c2s, s2c).await;
                     }
                 }
                 Ok(())
@@ -428,4 +429,74 @@ where
         }
     }
     Ok(total)
+}
+
+/// Runs two directional relay futures concurrently; once either side finishes (EOF or error),
+/// gives the opposite direction at most `HALF_CLOSE_TIMEOUT` to drain before cancelling it.
+/// This prevents permanent FD leaks (`CLOSED` + `FIN_WAIT_2`) when a peer silently stops
+/// sending a closing FIN.
+async fn join_with_half_close_timeout<F1, F2, T1, T2>(
+    f1: F1,
+    f2: F2,
+) -> (Option<T1>, Option<T2>)
+where
+    F1: std::future::Future<Output = T1>,
+    F2: std::future::Future<Output = T2>,
+{
+    join_with_half_close_timeout_dur(f1, f2, HALF_CLOSE_TIMEOUT).await
+}
+
+async fn join_with_half_close_timeout_dur<F1, F2, T1, T2>(
+    f1: F1,
+    f2: F2,
+    timeout: Duration,
+) -> (Option<T1>, Option<T2>)
+where
+    F1: std::future::Future<Output = T1>,
+    F2: std::future::Future<Output = T2>,
+{
+    tokio::pin!(f1);
+    tokio::pin!(f2);
+    tokio::select! {
+        r1 = &mut f1 => {
+            let r2 = tokio::time::timeout(timeout, &mut f2).await.ok();
+            (Some(r1), r2)
+        }
+        r2 = &mut f2 => {
+            let r1 = tokio::time::timeout(timeout, &mut f1).await.ok();
+            (r1, Some(r2))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn half_close_timeout_cancels_stalled_peer() {
+        let (r1, r2) = join_with_half_close_timeout_dur(
+            async { 42u32 },
+            std::future::pending::<u32>(),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert_eq!(r1, Some(42));
+        assert_eq!(r2, None);
+    }
+
+    #[tokio::test]
+    async fn half_close_completes_both_when_peer_closes_in_time() {
+        let (r1, r2) = join_with_half_close_timeout_dur(
+            async { 1u32 },
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                2u32
+            },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(r1, Some(1));
+        assert_eq!(r2, Some(2));
+    }
 }

@@ -118,6 +118,11 @@ pub async fn connect_tcp(addr: SocketAddr, timeout: Duration) -> Result<TcpStrea
         .map_err(|_| anyhow!("direct TCP connect to {addr} timed out"))?
         .with_context(|| format!("direct TCP connect to {addr} failed"))?;
     let _ = stream.set_nodelay(true);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15));
+    let sock_ref = socket2::SockRef::from(&stream);
+    let _ = sock_ref.set_tcp_keepalive(&keepalive);
     Ok(stream)
 }
 

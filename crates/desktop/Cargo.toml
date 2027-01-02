@@ -26,6 +26,9 @@ tray-icon = { workspace = true, optional = true }
 muda = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 windhop-proto = { path = "../proto" }
 windhop-server = { path = "../server" }

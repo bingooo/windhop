@@ -417,7 +417,7 @@ async fn handle_quic_proxy_stream(
                 res
             };
 
-            let _ = tokio::join!(c2t, t2c);
+            let _ = crate::join_with_half_close_timeout(c2t, t2c).await;
         }
         Command::UdpStream => {
             if QuicServerStreamHeader::ok().write_to(&mut send).await.is_err() {

@@ -225,7 +225,19 @@ async fn handle_tcp_connection(
             configure_outbound_tcp(&target_tcp);
 
             // Per SPEC §5.3: TCP fallback sends NO extra response header; enter zero-copy relay immediately.
-            let _ = tokio::io::copy_bidirectional(&mut tls, &mut target_tcp).await;
+            let (mut tls_r, mut tls_w) = tokio::io::split(tls);
+            let (mut tgt_r, mut tgt_w) = target_tcp.split();
+            let c2t = async {
+                let res = tokio::io::copy(&mut tls_r, &mut tgt_w).await;
+                let _ = tgt_w.shutdown().await;
+                res
+            };
+            let t2c = async {
+                let res = tokio::io::copy(&mut tgt_r, &mut tls_w).await;
+                let _ = tls_w.shutdown().await;
+                res
+            };
+            let _ = crate::join_with_half_close_timeout(c2t, t2c).await;
         }
         Command::UdpStream => {
             let (read_half, write_half) = tokio::io::split(tls);

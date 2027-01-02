@@ -148,3 +148,29 @@ pub(crate) fn configure_outbound_tcp(stream: &tokio::net::TcpStream) {
     let sock = socket2::SockRef::from(stream);
     let _ = sock.set_tcp_keepalive(&keepalive);
 }
+
+const HALF_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs two directional relay futures concurrently; once either side finishes (EOF or error),
+/// gives the opposite direction at most `HALF_CLOSE_TIMEOUT` to drain before cancelling it.
+pub(crate) async fn join_with_half_close_timeout<F1, F2, T1, T2>(
+    f1: F1,
+    f2: F2,
+) -> (Option<T1>, Option<T2>)
+where
+    F1: std::future::Future<Output = T1>,
+    F2: std::future::Future<Output = T2>,
+{
+    tokio::pin!(f1);
+    tokio::pin!(f2);
+    tokio::select! {
+        r1 = &mut f1 => {
+            let r2 = tokio::time::timeout(HALF_CLOSE_TIMEOUT, &mut f2).await.ok();
+            (Some(r1), r2)
+        }
+        r2 = &mut f2 => {
+            let r1 = tokio::time::timeout(HALF_CLOSE_TIMEOUT, &mut f1).await.ok();
+            (r1, Some(r2))
+        }
+    }
+}
